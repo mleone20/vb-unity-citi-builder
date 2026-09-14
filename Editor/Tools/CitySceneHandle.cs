@@ -28,6 +28,16 @@ public class CitySceneHandle
     private static CityManager cachedCityManager;
     private static bool isInitialized = false;
     private static int lastAddedNodeID = -1;
+    private static readonly Dictionary<int, CityNode> HitTestNodesById =
+        new Dictionary<int, CityNode>();
+    private static CityData hoverData;
+    private static CityNode hoveredNode;
+    private static CitySegment hoveredSegment;
+    private static float hoveredSegmentT = 0.5f;
+    private static Vector2 lastHoverMousePosition = new Vector2(float.NaN, float.NaN);
+    private static int lastHoverNodeCount = -1;
+    private static int lastHoverSegmentCount = -1;
+    private static CityManager.BuildMode lastHoverMode = (CityManager.BuildMode)(-1);
 
     public static void SetActiveManager(CityManager manager)
     {
@@ -71,11 +81,14 @@ public class CitySceneHandle
         CityManager.BuildMode mode = cachedCityManager.GetCurrentMode();
 
         // Overlay in alto a sinistra della SceneView
-        DrawSceneOverlay(sceneView);
+        DrawSceneOverlay(sceneView, cachedCityManager, mode);
+
+        UpdateInteractionHoverCache(cachedCityManager, mode);
 
         // Disegna prima l'handle: così Unity può assegnare il controllo al gizmo.
         DrawSelectedNodeMoveHandle(cachedCityManager);
         DrawSelectedSegmentHandles(cachedCityManager);
+        DrawInteractionPreview(cachedCityManager, mode);
 
         IReadOnlyList<ICitySceneViewExtension> extensions = CityEditorExtensionRegistry.SceneViewExtensions;
         for (int i = 0; i < extensions.Count; i++)
@@ -87,23 +100,104 @@ public class CitySceneHandle
         ProcessSceneViewInput(sceneView, cachedCityManager, mode);
     }
 
-    private static void DrawSceneOverlay(SceneView sceneView)
+    private static void DrawSceneOverlay(
+        SceneView sceneView,
+        CityManager manager,
+        CityManager.BuildMode mode)
     {
         Handles.BeginGUI();
-        var bgStyle = new GUIStyle(GUI.skin.box)
+        float availableWidth = sceneView != null ? sceneView.position.width - 24f : 410f;
+        float panelWidth = Mathf.Max(220f, Mathf.Min(560f, availableWidth));
+        bool compactLayout = panelWidth < 380f;
+        float panelHeight = compactLayout ? 230f : 190f;
+        var wrappedLabel = new GUIStyle(EditorStyles.label) { wordWrap = true };
+        var wrappedMiniLabel = new GUIStyle(EditorStyles.miniLabel) { wordWrap = true };
+        GUILayout.BeginArea(new Rect(8f, 8f, panelWidth, panelHeight), EditorStyles.helpBox);
+        GUILayout.Label("CITY BUILDER - PUNTI STRADA", EditorStyles.boldLabel);
+
+        GUILayout.BeginHorizontal();
+        DrawOverlayModeButton(
+            compactLayout ? "Sposta" : "Seleziona / Sposta",
+            CityManager.BuildMode.Idle, mode, manager);
+        DrawOverlayModeButton(
+            compactLayout ? "+ Punto" : "+ Aggiungi",
+            CityManager.BuildMode.AddNodes, mode, manager);
+        DrawOverlayModeButton("Connetti", CityManager.BuildMode.ConnectNodes, mode, manager);
+        GUILayout.EndHorizontal();
+
+        CityNode selectedNode = manager.GetNode(manager.GetSelectedNodeID());
+        CitySegment selectedSegment = manager.GetSegment(manager.GetSelectedSegmentID());
+        if (selectedNode != null)
         {
-            normal = { background = Texture2D.whiteTexture }
-        };
-        var labelStyle = new GUIStyle(EditorStyles.boldLabel)
+            GUILayout.Label(
+                $"Nodo {selectedNode.id} selezionato - trascina le frecce per spostarlo",
+                wrappedLabel);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Connetti da qui"))
+            {
+                manager.SetMode(CityManager.BuildMode.ConnectNodes);
+            }
+            if (GUILayout.Button("Elimina nodo..."))
+            {
+                DeleteNodeWithConfirmation(manager, selectedNode.id);
+            }
+            GUILayout.EndHorizontal();
+        }
+        else if (selectedSegment != null)
         {
-            fontSize = 13,
-            normal = { textColor = new Color(0.15f, 0.9f, 0.35f) }
-        };
-        GUI.color = new Color(0f, 0f, 0f, 0.55f);
-        GUI.Box(new Rect(8f, 8f, 200f, 28f), GUIContent.none, bgStyle);
-        GUI.color = Color.white;
-        GUI.Label(new Rect(14f, 10f, 192f, 24f), "\u26a1 CITY BUILDER MODE", labelStyle);
+            GUILayout.Label($"Segmento {selectedSegment.id} selezionato", wrappedLabel);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Inserisci punto al centro"))
+            {
+                SplitSegment(manager, selectedSegment.id, 0.5f);
+            }
+            if (GUILayout.Button("Elimina segmento..."))
+            {
+                DeleteSegmentWithConfirmation(manager, selectedSegment.id);
+            }
+            GUILayout.EndHorizontal();
+        }
+        else
+        {
+            GUILayout.Label(GetModeHelp(mode), wrappedLabel);
+        }
+
+        GUILayout.Label(
+            "Scorciatoie: Shift+click strada = inserisci punto  |  Canc = elimina  |  Esc = annulla",
+            wrappedMiniLabel);
+        GUILayout.EndArea();
         Handles.EndGUI();
+    }
+
+    private static void DrawOverlayModeButton(
+        string label,
+        CityManager.BuildMode buttonMode,
+        CityManager.BuildMode currentMode,
+        CityManager manager)
+    {
+        Color previous = GUI.backgroundColor;
+        GUI.backgroundColor = buttonMode == currentMode
+            ? new Color(0.25f, 0.75f, 1f)
+            : Color.white;
+        if (GUILayout.Button(label))
+        {
+            manager.SetMode(buttonMode);
+            SceneView.RepaintAll();
+        }
+        GUI.backgroundColor = previous;
+    }
+
+    private static string GetModeHelp(CityManager.BuildMode mode)
+    {
+        switch (mode)
+        {
+            case CityManager.BuildMode.AddNodes:
+                return "Click nel terreno: nuovo punto. Shift+click: aggiunge e collega in sequenza.";
+            case CityManager.BuildMode.ConnectNodes:
+                return "Click sul primo punto, poi sul secondo: crea la strada.";
+            default:
+                return "Click punto: seleziona/sposta. Click strada: seleziona. Shift+click strada: inserisce un punto.";
+        }
     }
 
     /// <summary>
@@ -112,6 +206,29 @@ public class CitySceneHandle
     private static void ProcessSceneViewInput(SceneView sceneView, CityManager manager, CityManager.BuildMode mode)
     {
         Event e = Event.current;
+
+        if (e.type == EventType.KeyDown)
+        {
+            if (e.keyCode == KeyCode.Escape)
+            {
+                manager.SetMode(CityManager.BuildMode.Idle);
+                manager.SetSelectedNodeID(-1);
+                manager.SetSelectedSegmentID(-1);
+                lastAddedNodeID = -1;
+                e.Use();
+                SceneView.RepaintAll();
+                return;
+            }
+            if ((e.keyCode == KeyCode.Delete || e.keyCode == KeyCode.Backspace) &&
+                mode == CityManager.BuildMode.Idle)
+            {
+                if (DeleteCurrentSelectionWithConfirmation(manager))
+                {
+                    e.Use();
+                    return;
+                }
+            }
+        }
 
         // Cast ray dalla mouse position nella Scene View
         if (e.type == EventType.MouseDown && e.button == 0) // Left click
@@ -134,6 +251,12 @@ public class CitySceneHandle
                 // Se un handle ha il controllo, non intercettare il click.
                 if (GUIUtility.hotControl != 0)
                 {
+                    return;
+                }
+
+                if (e.shift && HandleInsertNodeOnSegmentClick(ray, manager))
+                {
+                    e.Use();
                     return;
                 }
 
@@ -165,15 +288,12 @@ public class CitySceneHandle
         }
 
         // Disegna preview durante interazione
-        DrawModePreview(sceneView, manager, mode);
+        DrawModePreview(manager, mode);
     }
 
     private static void HandleCreateBlockNodeClick(Ray ray, CityManager manager)
     {
-        CityData cityData = manager.GetCityData();
-        Vector3 hitPoint = RaycastToSceneSurface(ray, cityData);
-        hitPoint = ApplyTerrainHeightIfEnabled(cityData, hitPoint);
-        CityNode nearestNode = manager.FindNearestNode(hitPoint, 2.0f);
+        CityNode nearestNode = FindNodeUnderMouse(manager, Event.current.mousePosition);
 
         if (nearestNode == null)
         {
@@ -192,7 +312,7 @@ public class CitySceneHandle
         CityData cityData = manager.GetCityData();
         Vector3 hitPoint = RaycastToSceneSurface(ray, cityData);
         hitPoint = ApplyTerrainHeightIfEnabled(cityData, hitPoint);
-        CityNode nearestNode = manager.FindNearestNode(hitPoint, 2.0f);
+        CityNode nearestNode = FindNodeUnderMouse(manager, Event.current.mousePosition);
 
         if (nearestNode != null)
         {
@@ -203,7 +323,9 @@ public class CitySceneHandle
         }
         else
         {
-            CitySegment nearestSegment = manager.FindNearestSegment(hitPoint, 1.5f);
+            float ignoredParameter;
+            CitySegment nearestSegment = FindSegmentUnderMouse(
+                cityData, Event.current.mousePosition, out ignoredParameter);
             if (nearestSegment != null)
             {
                 manager.SetSelectedSegmentID(nearestSegment.id);
@@ -225,6 +347,258 @@ public class CitySceneHandle
                 manager.SetSelectedLotID(-1);
             }
         }
+    }
+
+    private static bool HandleInsertNodeOnSegmentClick(Ray ray, CityManager manager)
+    {
+        CityData data = manager.GetCityData();
+        if (FindNodeUnderMouse(manager, Event.current.mousePosition) != null)
+        {
+            return false;
+        }
+
+        float t;
+        CitySegment segment = FindSegmentUnderMouse(
+            data, Event.current.mousePosition, out t);
+        if (segment == null)
+        {
+            return false;
+        }
+
+        return SplitSegment(manager, segment.id, t) != null;
+    }
+
+    /// <summary>
+    /// Selezione in pixel della Scene View: non dipende dalla quota Y del nodo
+    /// né dal piano usato per posizionare nuovi elementi.
+    /// </summary>
+    private static CityNode FindNodeUnderMouse(
+        CityManager manager,
+        Vector2 mousePosition,
+        float maximumDistancePixels = 16f)
+    {
+        CityData data = manager != null ? manager.GetCityData() : null;
+        if (data == null || data.nodes == null)
+        {
+            return null;
+        }
+
+        CityNode nearest = null;
+        float nearestDistance = maximumDistancePixels;
+        for (int i = 0; i < data.nodes.Count; i++)
+        {
+            CityNode candidate = data.nodes[i];
+            if (candidate == null)
+            {
+                continue;
+            }
+            float distance = Vector2.Distance(
+                mousePosition,
+                HandleUtility.WorldToGUIPoint(candidate.position));
+            if (distance < nearestDistance)
+            {
+                nearestDistance = distance;
+                nearest = candidate;
+            }
+        }
+        return nearest;
+    }
+
+    private static CitySegment FindSegmentUnderMouse(
+        CityData data,
+        Vector2 mousePosition,
+        out float parameter,
+        float maximumDistancePixels = 12f)
+    {
+        parameter = 0.5f;
+        if (data == null || data.segments == null)
+        {
+            return null;
+        }
+
+        const int curveSamples = 16;
+        HitTestNodesById.Clear();
+        for (int i = 0; i < data.nodes.Count; i++)
+        {
+            CityNode node = data.nodes[i];
+            if (node != null) HitTestNodesById[node.id] = node;
+        }
+        CitySegment nearest = null;
+        float nearestDistance = maximumDistancePixels;
+        for (int segmentIndex = 0; segmentIndex < data.segments.Count; segmentIndex++)
+        {
+            CitySegment candidate = data.segments[segmentIndex];
+            CityNode nodeA;
+            CityNode nodeB;
+            if (candidate == null ||
+                !HitTestNodesById.TryGetValue(candidate.nodeA_ID, out nodeA) ||
+                !HitTestNodesById.TryGetValue(candidate.nodeB_ID, out nodeB))
+            {
+                continue;
+            }
+
+            Vector2 start = HandleUtility.WorldToGUIPoint(nodeA.position);
+            Vector2 end = HandleUtility.WorldToGUIPoint(nodeB.position);
+            if (!candidate.IsCurved())
+            {
+                float segmentT;
+                float distance = DistanceToGuiSegment(mousePosition, start, end, out segmentT);
+                if (distance < nearestDistance)
+                {
+                    nearestDistance = distance;
+                    nearest = candidate;
+                    parameter = segmentT;
+                }
+                continue;
+            }
+
+            Vector2 controlA = HandleUtility.WorldToGUIPoint(candidate.controlPointA);
+            Vector2 controlB = HandleUtility.WorldToGUIPoint(candidate.controlPointB);
+            float minX = Mathf.Min(start.x, end.x, controlA.x, controlB.x) - maximumDistancePixels;
+            float maxX = Mathf.Max(start.x, end.x, controlA.x, controlB.x) + maximumDistancePixels;
+            float minY = Mathf.Min(start.y, end.y, controlA.y, controlB.y) - maximumDistancePixels;
+            float maxY = Mathf.Max(start.y, end.y, controlA.y, controlB.y) + maximumDistancePixels;
+            if (mousePosition.x < minX || mousePosition.x > maxX ||
+                mousePosition.y < minY || mousePosition.y > maxY)
+            {
+                continue;
+            }
+
+            Vector2 previous = start;
+            for (int sample = 1; sample <= curveSamples; sample++)
+            {
+                float endT = sample / (float)curveSamples;
+                Vector2 current = HandleUtility.WorldToGUIPoint(EvaluateBezier(
+                    nodeA.position,
+                    candidate.controlPointA,
+                    candidate.controlPointB,
+                    nodeB.position,
+                    endT));
+                float localT;
+                float distance = DistanceToGuiSegment(mousePosition, previous, current, out localT);
+                if (distance < nearestDistance)
+                {
+                    nearestDistance = distance;
+                    nearest = candidate;
+                    parameter = Mathf.Lerp(
+                        (sample - 1) / (float)curveSamples, endT, localT);
+                }
+                previous = current;
+            }
+        }
+        return nearest;
+    }
+
+    private static Vector3 EvaluateBezier(
+        Vector3 p0,
+        Vector3 p1,
+        Vector3 p2,
+        Vector3 p3,
+        float t)
+    {
+        float inverse = 1f - t;
+        return inverse * inverse * inverse * p0 +
+               3f * inverse * inverse * t * p1 +
+               3f * inverse * t * t * p2 +
+               t * t * t * p3;
+    }
+
+    private static float DistanceToGuiSegment(
+        Vector2 point,
+        Vector2 start,
+        Vector2 end,
+        out float parameter)
+    {
+        Vector2 delta = end - start;
+        float lengthSquared = delta.sqrMagnitude;
+        parameter = lengthSquared > 0.0001f
+            ? Mathf.Clamp01(Vector2.Dot(point - start, delta) / lengthSquared)
+            : 0f;
+        return Vector2.Distance(point, start + delta * parameter);
+    }
+
+    public static CityNode SplitSegment(CityManager manager, int segmentID, float t = 0.5f)
+    {
+        if (manager == null)
+        {
+            return null;
+        }
+
+        CityNode node = manager.SplitSegment(segmentID, t);
+        if (node != null)
+        {
+            manager.SetMode(CityManager.BuildMode.Idle);
+            lastAddedNodeID = node.id;
+            EditorUtility.SetDirty(manager.GetCityData());
+            SceneView.RepaintAll();
+        }
+        return node;
+    }
+
+    public static bool DeleteCurrentSelectionWithConfirmation(CityManager manager)
+    {
+        if (manager == null)
+        {
+            return false;
+        }
+        int nodeID = manager.GetSelectedNodeID();
+        if (nodeID != -1)
+        {
+            return DeleteNodeWithConfirmation(manager, nodeID);
+        }
+        int segmentID = manager.GetSelectedSegmentID();
+        return segmentID != -1 && DeleteSegmentWithConfirmation(manager, segmentID);
+    }
+
+    public static bool DeleteNodeWithConfirmation(CityManager manager, int nodeID)
+    {
+        CityNode node = manager != null ? manager.GetNode(nodeID) : null;
+        if (node == null)
+        {
+            return false;
+        }
+        int connections = node.connectedSegmentIDs != null ? node.connectedSegmentIDs.Count : 0;
+        string consequence = connections == 1
+            ? "Verrà eliminata anche 1 strada collegata."
+            : $"Verranno eliminate anche {connections} strade collegate.";
+        if (!EditorUtility.DisplayDialog(
+                "Elimina punto stradale",
+                $"Eliminare il nodo {nodeID}?\n\n{consequence}\nL'operazione è annullabile con Ctrl+Z.",
+                "Elimina",
+                "Annulla"))
+        {
+            return false;
+        }
+
+        manager.RemoveNode(nodeID);
+        manager.SetSelectedNodeID(-1);
+        if (lastAddedNodeID == nodeID)
+        {
+            lastAddedNodeID = -1;
+        }
+        EditorUtility.SetDirty(manager.GetCityData());
+        SceneView.RepaintAll();
+        return true;
+    }
+
+    public static bool DeleteSegmentWithConfirmation(CityManager manager, int segmentID)
+    {
+        CitySegment segment = manager != null ? manager.GetSegment(segmentID) : null;
+        if (segment == null || !EditorUtility.DisplayDialog(
+                "Elimina strada",
+                $"Eliminare il segmento {segmentID}? I due punti estremi resteranno disponibili.\n\n" +
+                "L'operazione è annullabile con Ctrl+Z.",
+                "Elimina",
+                "Annulla"))
+        {
+            return false;
+        }
+
+        manager.RemoveSegment(segmentID);
+        manager.SetSelectedSegmentID(-1);
+        EditorUtility.SetDirty(manager.GetCityData());
+        SceneView.RepaintAll();
+        return true;
     }
 
     private static void DrawSelectedSegmentHandles(CityManager manager)
@@ -314,6 +688,11 @@ public class CitySceneHandle
             return;
         }
 
+        float labelOffset = HandleUtility.GetHandleSize(selectedNode.position) * 0.22f;
+        Handles.Label(
+            selectedNode.position + Vector3.up * labelOffset,
+            $"Nodo {selectedNode.id} - trascina per spostare");
+
         EditorGUI.BeginChangeCheck();
         Vector3 newPosition = Handles.PositionHandle(selectedNode.position, Quaternion.identity);
         if (EditorGUI.EndChangeCheck())
@@ -332,13 +711,112 @@ public class CitySceneHandle
         }
     }
 
-    private static void DrawRoundaboutPreviews(CityManager manager)
+    private static void DrawInteractionPreview(CityManager manager, CityManager.BuildMode mode)
     {
-        CityData data = manager != null ? manager.GetCityData() : null;
-        if (data == null || data.nodes == null)
+        Event current = Event.current;
+        CityData data = manager.GetCityData();
+        if (current == null || data == null || current.type != EventType.Repaint ||
+            GUIUtility.hotControl != 0)
         {
             return;
         }
+
+        CityNode node = hoveredNode;
+        if (node != null)
+        {
+            float radius = HandleUtility.GetHandleSize(node.position) * 0.12f;
+            Handles.color = current.control
+                ? new Color(1f, 0.25f, 0.2f, 1f)
+                : new Color(1f, 0.85f, 0.2f, 1f);
+            Handles.DrawWireDisc(node.position, Vector3.up, radius);
+            string action = current.control
+                ? $"Elimina nodo {node.id}"
+                : mode == CityManager.BuildMode.ConnectNodes
+                    ? $"Usa nodo {node.id} per la connessione"
+                    : mode == CityManager.BuildMode.AddNodes
+                        ? $"Seleziona nodo esistente {node.id}"
+                        : $"Seleziona nodo {node.id}";
+            Handles.Label(node.position + Vector3.up * (radius * 1.8f), action);
+            return;
+        }
+
+        if (mode != CityManager.BuildMode.Idle)
+        {
+            return;
+        }
+
+        CitySegment segment = hoveredSegment;
+        if (segment == null)
+        {
+            return;
+        }
+        List<Vector3> points = CityRoadGeometry.SampleSegment(
+            data, segment, CityRoadGeometry.DefaultCurveSamples);
+        Handles.color = current.shift
+            ? new Color(0.2f, 1f, 0.75f, 1f)
+            : new Color(1f, 0.85f, 0.2f, 0.9f);
+        Handles.DrawAAPolyLine(current.shift ? 7f : 5f, points.ToArray());
+        Vector3 hoverPosition = CityRoadGeometry.EvaluatePoint(data, segment, hoveredSegmentT);
+        Handles.Label(
+            hoverPosition + Vector3.up * (HandleUtility.GetHandleSize(hoverPosition) * 0.15f),
+            current.shift ? "Inserisci un punto qui" : $"Seleziona segmento {segment.id}");
+    }
+
+    private static void UpdateInteractionHoverCache(
+        CityManager manager,
+        CityManager.BuildMode mode)
+    {
+        Event current = Event.current;
+        CityData data = manager != null ? manager.GetCityData() : null;
+        if (current == null || data == null)
+        {
+            hoveredNode = null;
+            hoveredSegment = null;
+            hoverData = data;
+            return;
+        }
+
+        bool dataChanged = hoverData != data ||
+                           lastHoverNodeCount != data.nodes.Count ||
+                           lastHoverSegmentCount != data.segments.Count;
+        bool modeChanged = lastHoverMode != mode;
+        bool pointerChanged = current.type == EventType.MouseMove ||
+                              current.type == EventType.MouseUp ||
+                              current.mousePosition != lastHoverMousePosition;
+        if (!dataChanged && !modeChanged && !pointerChanged)
+        {
+            return;
+        }
+
+        hoverData = data;
+        lastHoverNodeCount = data.nodes.Count;
+        lastHoverSegmentCount = data.segments.Count;
+        lastHoverMode = mode;
+        lastHoverMousePosition = current.mousePosition;
+        hoveredNode = FindNodeUnderMouse(manager, current.mousePosition);
+        hoveredSegment = null;
+        hoveredSegmentT = 0.5f;
+        if (hoveredNode == null && mode == CityManager.BuildMode.Idle)
+        {
+            hoveredSegment = FindSegmentUnderMouse(
+                data,
+                current.mousePosition,
+                out hoveredSegmentT);
+        }
+    }
+
+    private static void DrawRoundaboutPreviews(CityManager manager)
+    {
+        CityData data = manager != null ? manager.GetCityData() : null;
+        if (data == null || data.nodes == null || !manager.GetShowRoadVisualization())
+        {
+            return;
+        }
+
+        Camera camera = Camera.current;
+        Vector3 cameraPosition = camera != null ? camera.transform.position : Vector3.zero;
+        Plane[] frustum = camera != null ? GeometryUtility.CalculateFrustumPlanes(camera) : null;
+        float visibilityDistance = data.nodes.Count > 1000 ? 350f : float.PositiveInfinity;
 
         for (int i = 0; i < data.nodes.Count; i++)
         {
@@ -351,6 +829,14 @@ public class CitySceneHandle
             }
 
             bool selected = manager.GetSelectedNodeID() == node.id;
+            if (!selected && camera != null)
+            {
+                if (Vector3.Distance(cameraPosition, node.position) > visibilityDistance) continue;
+                Bounds bounds = new Bounds(
+                    node.position,
+                    Vector3.one * Mathf.Max(2f, node.roundabout.GetOuterRadius() * 2f));
+                if (frustum != null && !GeometryUtility.TestPlanesAABB(frustum, bounds)) continue;
+            }
             Color islandColor = node.junctionType == CityJunctionType.Auto
                 ? new Color(1f, 0.65f, 0.15f, selected ? 1f : 0.65f)
                 : new Color(1f, 0.82f, 0.1f, selected ? 1f : 0.75f);
@@ -407,31 +893,14 @@ public class CitySceneHandle
     /// </summary>
     private static bool HandleRemoveNodeClick(Ray ray, CityManager manager)
     {
-        CityData cityData = manager.GetCityData();
-        Vector3 hitPoint = RaycastToSceneSurface(ray, cityData);
-        hitPoint = ApplyTerrainHeightIfEnabled(cityData, hitPoint);
-        CityNode nearestNode = manager.FindNearestNode(hitPoint, 2.0f);
+        CityNode nearestNode = FindNodeUnderMouse(manager, Event.current.mousePosition);
 
         if (nearestNode == null)
         {
             return false;
         }
 
-        int removedNodeID = nearestNode.id;
-        manager.RemoveNode(removedNodeID);
-
-        if (manager.GetSelectedNodeID() == removedNodeID)
-        {
-            manager.SetSelectedNodeID(-1);
-        }
-
-        if (lastAddedNodeID == removedNodeID)
-        {
-            lastAddedNodeID = -1;
-        }
-
-        Debug.Log($"Nodo rimosso: {removedNodeID}");
-        return true;
+        return DeleteNodeWithConfirmation(manager, nearestNode.id);
     }
 
     /// <summary>
@@ -449,7 +918,7 @@ public class CitySceneHandle
         hitPoint = ApplyTerrainHeightIfEnabled(cityData, hitPoint);
 
         bool shiftPressed = Event.current.shift;
-        CityNode existingNode = manager.FindNearestNode(hitPoint, 2.0f);
+        CityNode existingNode = FindNodeUnderMouse(manager, Event.current.mousePosition);
 
         // In AddNodes, cliccare vicino a un nodo esistente lo seleziona sempre:
         // evita duplicati e consente di ripartire subito da quel nodo.
@@ -503,10 +972,7 @@ public class CitySceneHandle
     /// </summary>
     private static void HandleConnectNodeClick(Ray ray, CityManager manager)
     {
-        CityData cityData = manager.GetCityData();
-        Vector3 hitPoint = RaycastToSceneSurface(ray, cityData);
-        hitPoint = ApplyTerrainHeightIfEnabled(cityData, hitPoint);
-        CityNode nearestNode = manager.FindNearestNode(hitPoint, 2.0f);
+        CityNode nearestNode = FindNodeUnderMouse(manager, Event.current.mousePosition);
 
         if (nearestNode == null)
         {
@@ -596,23 +1062,14 @@ public class CitySceneHandle
     /// <summary>
     /// Disegna preview della modalità attuale
     /// </summary>
-    private static void DrawModePreview(SceneView sceneView, CityManager manager, CityManager.BuildMode mode)
+    private static void DrawModePreview(CityManager manager, CityManager.BuildMode mode)
     {
         CityData cityData = manager.GetCityData();
         if (cityData == null) return;
 
         if (mode == CityManager.BuildMode.AddNodes)
         {
-            // Mostra help text
-            Handles.Label(Vector3.zero, "[AddNodes Mode] Click aggiunge nodo | Shift connette ultimo nodo | Ctrl rimuove nodo");
             DrawAddNodePreview(manager);
-
-            // Forza refresh continuo della SceneView per una preview realmente live.
-            sceneView.Repaint();
-        }
-        else if (mode == CityManager.BuildMode.Idle)
-        {
-            Handles.Label(Vector3.zero, "[Idle Mode] Click seleziona nodo o segmento | Drag handle per spostare nodi/maniglie curva | Ctrl rimuove nodo");
         }
         else if (mode == CityManager.BuildMode.ConnectNodes)
         {
@@ -627,15 +1084,6 @@ public class CitySceneHandle
                     Handles.DrawWireDisc(node.position, Vector3.up, 0.5f);
                 }
             }
-            Handles.Label(Vector3.zero, "[ConnectNodes Mode] Click 1° nodo, poi 2° nodo | Ctrl rimuove nodo");
-        }
-        else if (mode == CityManager.BuildMode.AssignZoning)
-        {
-            Handles.Label(Vector3.zero, "[AssignZoning Mode] Click area blocco per selezionarlo nella UI Zoning | Ctrl rimuove nodo");
-        }
-        else if (mode == CityManager.BuildMode.CreateBlock)
-        {
-            Handles.Label(Vector3.zero, "[CreateBlock Mode] Click su nodi per costruire un blocco | Click primo nodo per chiudere");
         }
     }
 
@@ -715,13 +1163,20 @@ public class CitySceneHandle
         Handles.color = new Color(0.2f, 1f, 0.9f, 0.95f);
         Handles.DrawWireDisc(previewPosition, Vector3.up, radius * 1.15f);
 
+        if (!currentEvent.shift)
+        {
+            Handles.Label(
+                previewPosition + Vector3.up * (radius * 1.8f),
+                "Click: aggiungi punto");
+        }
+
         bool shiftPressed = currentEvent.shift;
         if (shiftPressed)
         {
             CityNode sourceNode = manager.GetNode(lastAddedNodeID);
             if (sourceNode != null)
             {
-                CityNode existingNode = manager.FindNearestNode(previewPosition, 2.0f);
+                CityNode existingNode = FindNodeUnderMouse(manager, currentEvent.mousePosition);
                 bool willAttachToExisting = existingNode != null && existingNode.id != sourceNode.id;
                 Vector3 targetPosition = willAttachToExisting ? existingNode.position : previewPosition;
 

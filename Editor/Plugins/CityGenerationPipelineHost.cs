@@ -21,21 +21,29 @@ public static class CityGenerationPipelineHost
 
     private static CityGenerationReport GenerateRoadNetworkCore(CityManager manager, CityConfig config)
     {
-        CityGenerationContext context = BuildContext(manager, config);
-        CityPluginSettings settings = CityPluginSettingsEditorUtility.GetOrCreateSettings();
-        IRoadNetworkGenerationPlugin roadPlugin = CityPluginRegistry.Create<IRoadNetworkGenerationPlugin>(CityPluginCategory.RoadNetwork, settings.GetActivePluginId(CityPluginCategory.RoadNetwork));
-        if (roadPlugin == null)
+        manager?.BeginBulkEdit("Generate Road Network");
+        try
         {
-            return BuildMissingPluginReport("RoadNetwork");
-        }
+            CityGenerationContext context = BuildContext(manager, config);
+            CityPluginSettings settings = CityPluginSettingsEditorUtility.GetOrCreateSettings();
+            IRoadNetworkGenerationPlugin roadPlugin = CityPluginRegistry.Create<IRoadNetworkGenerationPlugin>(CityPluginCategory.RoadNetwork, settings.GetActivePluginId(CityPluginCategory.RoadNetwork));
+            if (roadPlugin == null)
+            {
+                return BuildMissingPluginReport("RoadNetwork");
+            }
 
-        CityGenerationReport report = roadPlugin.GenerateRoadNetwork(context);
-        if (settings.runPlanarizationAfterRoadNetwork)
+            CityGenerationReport report = roadPlugin.GenerateRoadNetwork(context);
+            if (settings.runPlanarizationAfterRoadNetwork)
+            {
+                report.Merge(PlanarizeRoads(manager, config));
+            }
+
+            return report;
+        }
+        finally
         {
-            report.Merge(PlanarizeRoads(manager, config));
+            manager?.EndBulkEdit();
         }
-
-        return report;
     }
 
     public static CityGenerationReport PlanarizeRoads(CityManager manager, CityConfig config)

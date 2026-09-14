@@ -29,6 +29,31 @@ public static class CityRenderer
     private const float NODE_LABEL_MAX_DIST  = 80f;    // label ID visibili
     private const float BLOCK_LABEL_MAX_DIST = 200f;   // label blocco visibili
     private const float ERROR_CHECK_MAX_DIST = 300f;   // controllo broken link
+    private static readonly Dictionary<int, CityNode> NodeLookup =
+        new Dictionary<int, CityNode>();
+    private static readonly Dictionary<int, CitySegment> SegmentLookup =
+        new Dictionary<int, CitySegment>();
+    private static readonly Dictionary<int, CityBlock> BlockLookup =
+        new Dictionary<int, CityBlock>();
+    private static readonly Dictionary<ZoneType, List<CityBuilderPrefab>> PrefabMetadataLookup =
+        new Dictionary<ZoneType, List<CityBuilderPrefab>>();
+    private static readonly HashSet<ZoneType> PreparedPrefabMetadataZones =
+        new HashSet<ZoneType>();
+    private sealed class RoadDrawBuffers
+    {
+        public readonly Vector3[] center;
+        public readonly Vector3[] left;
+        public readonly Vector3[] right;
+
+        public RoadDrawBuffers(int pointCount)
+        {
+            center = new Vector3[pointCount];
+            left = new Vector3[pointCount];
+            right = new Vector3[pointCount];
+        }
+    }
+    private static readonly Dictionary<int, RoadDrawBuffers> RoadBuffersByPointCount =
+        new Dictionary<int, RoadDrawBuffers>();
 
     // ========== DISEGNO STRADE ==========
 
@@ -36,14 +61,30 @@ public static class CityRenderer
     {
         if (cityData == null) return;
 
+        NodeLookup.Clear();
+        for (int i = 0; i < cityData.nodes.Count; i++)
+        {
+            CityNode node = cityData.nodes[i];
+            if (node != null) NodeLookup[node.id] = node;
+        }
+        SegmentLookup.Clear();
+        for (int i = 0; i < cityData.segments.Count; i++)
+        {
+            CitySegment segment = cityData.segments[i];
+            if (segment != null) SegmentLookup[segment.id] = segment;
+        }
+
         // Disegna segmenti (strade)
-        DrawSegments(cityData, selectedSegmentID);
+        DrawSegments(cityData, selectedSegmentID, NodeLookup);
 
         // Disegna nodi
-        DrawNodes(cityData, selectedNodeID);
+        DrawNodes(cityData, selectedNodeID, SegmentLookup);
     }
 
-    private static void DrawSegments(CityData cityData, int selectedSegmentID)
+    private static void DrawSegments(
+        CityData cityData,
+        int selectedSegmentID,
+        IReadOnlyDictionary<int, CityNode> nodesById)
     {
 #if UNITY_EDITOR
         Camera cam = Camera.current;
@@ -54,12 +95,19 @@ public static class CityRenderer
         // Usiamo liste separate per colore per ridurre i cambio-stato.
         var batchCenterLines = new System.Collections.Generic.Dictionary<Color, List<Vector3>>();
 
+        int segmentCount = cityData.segments.Count;
+        float detailDistance = segmentCount > 1500 ? 120f : segmentCount > 500 ? 220f : SEG_DETAIL_MAX_DIST;
+        float labelDistance = segmentCount > 1000 ? 45f : SEG_LABEL_MAX_DIST;
+        int curveSamples = segmentCount > 1500 ? 6 : segmentCount > 500 ? 10 : CityRoadGeometry.DefaultCurveSamples;
+
         foreach (var segment in cityData.segments)
         {
             if (segment == null) continue;
 
-            CityNode nodeA = cityData.GetNode(segment.nodeA_ID);
-            CityNode nodeB = cityData.GetNode(segment.nodeB_ID);
+            CityNode nodeA;
+            CityNode nodeB;
+            nodesById.TryGetValue(segment.nodeA_ID, out nodeA);
+            nodesById.TryGetValue(segment.nodeB_ID, out nodeB);
 
             if (nodeA == null || nodeB == null)
             {
@@ -76,6 +124,11 @@ public static class CityRenderer
                 Bounds segBounds = new Bounds((nodeA.position + nodeB.position) * 0.5f, Vector3.zero);
                 segBounds.Encapsulate(nodeA.position);
                 segBounds.Encapsulate(nodeB.position);
+                if (segment.IsCurved())
+                {
+                    segBounds.Encapsulate(segment.controlPointA);
+                    segBounds.Encapsulate(segment.controlPointB);
+                }
                 if (!GeometryUtility.TestPlanesAABB(frustum, segBounds)) continue;
             }
 
@@ -84,10 +137,12 @@ public static class CityRenderer
                 ? Vector3.Distance(camPos, (nodeA.position + nodeB.position) * 0.5f)
                 : 0f;
 
-            if (isSelected || midDist < SEG_DETAIL_MAX_DIST)
+            if (isSelected || midDist < detailDistance)
             {
                 // Modalità dettaglio: sample curva + outline doppio
-                DrawRoadSegmentDetail(cityData, segment, isSelected, isSelected || midDist < SEG_LABEL_MAX_DIST);
+                DrawRoadSegmentDetail(
+                    cityData, segment, nodeA, nodeB, curveSamples,
+                    isSelected, isSelected || midDist < labelDistance);
             }
             else
             {
@@ -113,11 +168,15 @@ public static class CityRenderer
         foreach (var segment in cityData.segments)
         {
             if (segment == null) continue;
-            CityNode nodeA = cityData.GetNode(segment.nodeA_ID);
-            CityNode nodeB = cityData.GetNode(segment.nodeB_ID);
+            CityNode nodeA;
+            CityNode nodeB;
+            nodesById.TryGetValue(segment.nodeA_ID, out nodeA);
+            nodesById.TryGetValue(segment.nodeB_ID, out nodeB);
             if (nodeA == null || nodeB == null) continue;
             bool isSelected = segment.id == selectedSegmentID;
-            DrawRoadSegmentDetail(cityData, segment, isSelected, isSelected);
+            DrawRoadSegmentDetail(
+                cityData, segment, nodeA, nodeB, CityRoadGeometry.DefaultCurveSamples,
+                isSelected, isSelected);
         }
 #endif
     }
@@ -125,11 +184,14 @@ public static class CityRenderer
     private static void DrawRoadSegmentDetail(
         CityData cityData,
         CitySegment segment,
+        CityNode nodeA,
+        CityNode nodeB,
+        int curveSamples,
         bool isSelected,
         bool showLabel)
     {
-        List<Vector3> sampledPoints = CityRoadGeometry.SampleSegment(cityData, segment, CityRoadGeometry.DefaultCurveSamples);
-        if (sampledPoints.Count < 2)
+        Vector3[] sampledPoints = SampleSegmentFast(segment, nodeA, nodeB, curveSamples);
+        if (sampledPoints.Length < 2)
         {
             return;
         }
@@ -144,32 +206,33 @@ public static class CityRenderer
         UnityEngine.Rendering.CompareFunction roadZTest = Handles.zTest;
         Handles.zTest = UnityEngine.Rendering.CompareFunction.LessEqual;
         Handles.color = new Color(0.025f, 0.035f, 0.05f, 0.92f);
-        Handles.DrawAAPolyLine(strokeWidth + 5f, sampledPoints.ToArray());
+        Handles.DrawAAPolyLine(strokeWidth + 5f, sampledPoints);
         Handles.color = borderColor;
-        Handles.DrawAAPolyLine(strokeWidth, sampledPoints.ToArray());
+        Handles.DrawAAPolyLine(strokeWidth, sampledPoints);
         Handles.color = new Color(1f, 1f, 1f, isSelected ? 0.6f : 0.22f);
-        Handles.DrawAAPolyLine(Mathf.Max(1f, strokeWidth * 0.16f), sampledPoints.ToArray());
+        Handles.DrawAAPolyLine(Mathf.Max(1f, strokeWidth * 0.16f), sampledPoints);
 
-        var leftEdge = new List<Vector3>(sampledPoints.Count);
-        var rightEdge = new List<Vector3>(sampledPoints.Count);
-        for (int i = 0; i < sampledPoints.Count; i++)
+        RoadDrawBuffers buffers = GetRoadDrawBuffers(sampledPoints.Length);
+        Vector3[] leftEdge = buffers.left;
+        Vector3[] rightEdge = buffers.right;
+        for (int i = 0; i < sampledPoints.Length; i++)
         {
             Vector3 tangent;
             if (i == 0)
                 tangent = sampledPoints[1] - sampledPoints[0];
-            else if (i == sampledPoints.Count - 1)
+            else if (i == sampledPoints.Length - 1)
                 tangent = sampledPoints[i] - sampledPoints[i - 1];
             else
                 tangent = sampledPoints[i + 1] - sampledPoints[i - 1];
             tangent.y = 0f;
             tangent = tangent.sqrMagnitude > 0.0001f ? tangent.normalized : Vector3.forward;
             Vector3 perpendicular = new Vector3(-tangent.z, 0f, tangent.x) * (width * 0.5f);
-            leftEdge.Add(sampledPoints[i] - perpendicular);
-            rightEdge.Add(sampledPoints[i] + perpendicular);
+            leftEdge[i] = sampledPoints[i] - perpendicular;
+            rightEdge[i] = sampledPoints[i] + perpendicular;
         }
         Handles.color = new Color(borderColor.r, borderColor.g, borderColor.b, 0.42f);
-        Handles.DrawAAPolyLine(2f, leftEdge.ToArray());
-        Handles.DrawAAPolyLine(2f, rightEdge.ToArray());
+        Handles.DrawAAPolyLine(2f, leftEdge);
+        Handles.DrawAAPolyLine(2f, rightEdge);
         if (isSelected || showLabel)
         {
             DrawRoadDirectionIndicator(sampledPoints, borderColor, strokeWidth);
@@ -177,7 +240,7 @@ public static class CityRenderer
         Handles.color = previousHandleColor;
         Handles.zTest = roadZTest;
 #else
-        for (int i = 1; i < sampledPoints.Count; i++)
+        for (int i = 1; i < sampledPoints.Length; i++)
         {
             Vector3 posA = sampledPoints[i - 1];
             Vector3 posB = sampledPoints[i];
@@ -203,7 +266,7 @@ public static class CityRenderer
                 Gizmos.DrawLine(leftA, rightA);
             }
 
-            if (i == sampledPoints.Count - 1)
+            if (i == sampledPoints.Length - 1)
             {
                 Gizmos.DrawLine(leftB, rightB);
             }
@@ -225,7 +288,7 @@ public static class CityRenderer
             string defaultSuffix = segment.roadProfile == null && effectiveProfile != null
                 ? " (default)"
                 : string.Empty;
-            Vector3 labelPosition = sampledPoints[sampledPoints.Count / 2];
+            Vector3 labelPosition = sampledPoints[sampledPoints.Length / 2];
             labelPosition += Vector3.up * (HandleUtility.GetHandleSize(labelPosition) * 0.12f);
 
             Color previousColor = Handles.color;
@@ -239,16 +302,24 @@ public static class CityRenderer
 #endif
     }
 
-    private static void DrawNodes(CityData cityData, int selectedNodeID)
+    private static void DrawNodes(
+        CityData cityData,
+        int selectedNodeID,
+        IReadOnlyDictionary<int, CitySegment> segmentsById)
     {
 #if UNITY_EDITOR
         Camera cam = Camera.current;
         Vector3 camPos = cam != null ? cam.transform.position : Vector3.zero;
         Plane[] frustum = cam != null ? GeometryUtility.CalculateFrustumPlanes(cam) : null;
 
+        float labelDistance = cityData.nodes.Count > 1000 ? 35f : NODE_LABEL_MAX_DIST;
+        float visibilityDistance = cityData.nodes.Count > 2000
+            ? 250f
+            : cityData.nodes.Count > 750 ? 500f : float.PositiveInfinity;
         foreach (var node in cityData.nodes)
         {
             float dist = cam != null ? Vector3.Distance(camPos, node.position) : 0f;
+            if (node.id != selectedNodeID && dist > visibilityDistance) continue;
 
             // Frustum culling
             if (frustum != null)
@@ -265,14 +336,14 @@ public static class CityRenderer
                 DrawNodeMarker(node, adaptiveSize, nodeColor, true);
                 DrawNodeIdLabel(node.id, node.position, adaptiveSize, true);
                 if (dist < ERROR_CHECK_MAX_DIST)
-                    DrawNodeBrokenLinkError(node, cityData, adaptiveSize);
+                    DrawNodeBrokenLinkError(node, segmentsById, adaptiveSize);
             }
-            else if (dist < NODE_LABEL_MAX_DIST)
+            else if (dist < labelDistance)
             {
                 DrawNodeMarker(node, adaptiveSize, nodeColor, false);
                 DrawNodeIdLabel(node.id, node.position, adaptiveSize, false);
                 if (dist < ERROR_CHECK_MAX_DIST)
-                    DrawNodeBrokenLinkError(node, cityData, adaptiveSize);
+                    DrawNodeBrokenLinkError(node, segmentsById, adaptiveSize);
             }
             else
             {
@@ -297,6 +368,50 @@ public static class CityRenderer
             Gizmos.DrawCube(node.position, Vector3.one * adaptiveSize);
         }
 #endif
+    }
+
+    private static Vector3[] SampleSegmentFast(
+        CitySegment segment,
+        CityNode nodeA,
+        CityNode nodeB,
+        int curveSamples)
+    {
+        if (segment == null || nodeA == null || nodeB == null)
+        {
+            return System.Array.Empty<Vector3>();
+        }
+        int pointCount = segment.IsCurved() ? Mathf.Max(2, curveSamples) + 1 : 2;
+        Vector3[] points = GetRoadDrawBuffers(pointCount).center;
+        if (!segment.IsCurved())
+        {
+            points[0] = nodeA.position;
+            points[1] = nodeB.position;
+            return points;
+        }
+
+        curveSamples = Mathf.Max(2, curveSamples);
+        for (int i = 0; i <= curveSamples; i++)
+        {
+            float t = i / (float)curveSamples;
+            float inverse = 1f - t;
+            points[i] =
+                inverse * inverse * inverse * nodeA.position +
+                3f * inverse * inverse * t * segment.controlPointA +
+                3f * inverse * t * t * segment.controlPointB +
+                t * t * t * nodeB.position;
+        }
+        return points;
+    }
+
+    private static RoadDrawBuffers GetRoadDrawBuffers(int pointCount)
+    {
+        RoadDrawBuffers buffers;
+        if (!RoadBuffersByPointCount.TryGetValue(pointCount, out buffers))
+        {
+            buffers = new RoadDrawBuffers(pointCount);
+            RoadBuffersByPointCount[pointCount] = buffers;
+        }
+        return buffers;
     }
 
 #if UNITY_EDITOR
@@ -378,11 +493,11 @@ public static class CityRenderer
     }
 
     private static void DrawRoadDirectionIndicator(
-        List<Vector3> points,
+        Vector3[] points,
         Color color,
         float strokeWidth)
     {
-        int middle = Mathf.Clamp(points.Count / 2, 1, points.Count - 1);
+        int middle = Mathf.Clamp(points.Length / 2, 1, points.Length - 1);
         Vector3 direction = points[middle] - points[middle - 1];
         direction.y = 0f;
         if (direction.sqrMagnitude < 0.0001f)
@@ -427,9 +542,12 @@ public static class CityRenderer
 #endif
     }
 
-    private static void DrawNodeBrokenLinkError(CityNode node, CityData cityData, float adaptiveSize)
+    private static void DrawNodeBrokenLinkError(
+        CityNode node,
+        IReadOnlyDictionary<int, CitySegment> segmentsById,
+        float adaptiveSize)
     {
-        if (node == null || cityData == null)
+        if (node == null || segmentsById == null)
         {
             return;
         }
@@ -437,8 +555,8 @@ public static class CityRenderer
         bool hasBrokenLinks = false;
         foreach (int segId in node.connectedSegmentIDs)
         {
-            CitySegment seg = cityData.GetSegment(segId);
-            if (seg == null)
+            CitySegment seg;
+            if (!segmentsById.TryGetValue(segId, out seg) || seg == null)
             {
                 hasBrokenLinks = true;
                 break;
@@ -500,6 +618,9 @@ public static class CityRenderer
         Camera cam = Camera.current;
         Vector3 camPos = cam != null ? cam.transform.position : Vector3.zero;
         Plane[] frustum = cam != null ? GeometryUtility.CalculateFrustumPlanes(cam) : null;
+        float visibilityDistance = cityData.blocks.Count > 1000
+            ? 180f
+            : cityData.blocks.Count > 300 ? 350f : float.PositiveInfinity;
 
         foreach (var block in cityData.blocks)
         {
@@ -515,6 +636,7 @@ public static class CityRenderer
 
             float dist = cam != null ? Vector3.Distance(camPos, center) : 0f;
             bool isSelected = block.id == selectedBlockID;
+            if (!isSelected && dist > visibilityDistance) continue;
             DrawSingleBlock(block, cityData, isSelected, dist);
         }
 #else
@@ -559,15 +681,22 @@ public static class CityRenderer
             }
         }
 
-        // Disegna area riempita (tramite overlay sottile)
-        DrawFilledPolygon2D(block.vertices, blockColor * 0.4f);
-        DrawBlockOpenSpaces(block);
+        // Nelle città grandi mantieni l'outline ma limita overlay, aree e label
+        // che moltiplicano le draw call per ogni blocco.
+        bool showExtraDetails = isSelected ||
+                                cityData.blocks.Count <= 300 ||
+                                distFromCamera < (cityData.blocks.Count > 1000 ? 75f : 150f);
+        if (showExtraDetails)
+        {
+            DrawFilledPolygon2D(block.vertices, blockColor * 0.4f);
+            DrawBlockOpenSpaces(block);
+        }
 
         // Disegna centro blocco
         Vector3 center = block.GetCenter();
         Gizmos.color = blockColor;
         Gizmos.DrawCube(center, Vector3.one * 0.2f);
-        if (isSelected || distFromCamera < BLOCK_LABEL_MAX_DIST)
+        if (isSelected || (showExtraDetails && distFromCamera < BLOCK_LABEL_MAX_DIST))
             DrawBlockIdLabel(block.id, center, isSelected);
 
         if (isSelected)
@@ -680,18 +809,46 @@ public static class CityRenderer
     {
         if (cityData == null) return;
 
+        BlockLookup.Clear();
+        for (int i = 0; i < cityData.blocks.Count; i++)
+        {
+            CityBlock block = cityData.blocks[i];
+            if (block != null) BlockLookup[block.id] = block;
+        }
+        PreparedPrefabMetadataZones.Clear();
+#if UNITY_EDITOR
+        Camera camera = Camera.current;
+        Vector3 cameraPosition = camera != null ? camera.transform.position : Vector3.zero;
+        Plane[] frustum = camera != null ? GeometryUtility.CalculateFrustumPlanes(camera) : null;
+        float detailDistance = cityData.lots.Count > 3000
+            ? 120f
+            : cityData.lots.Count > 1000 ? 220f : 500f;
+#endif
         foreach (var lot in cityData.lots)
         {
-            DrawSingleBuilding(lot, cityData, lot != null && lot.id == selectedLotID);
+            if (lot == null) continue;
+            CityBlock block;
+            if (!BlockLookup.TryGetValue(lot.blockID, out block) || block == null) continue;
+            bool selected = lot.id == selectedLotID;
+#if UNITY_EDITOR
+            if (!selected && camera != null)
+            {
+                if (Vector3.Distance(cameraPosition, lot.buildingCenter) > detailDistance) continue;
+                Bounds bounds = new Bounds(lot.buildingCenter, Vector3.one * 4f);
+                if (frustum != null && !GeometryUtility.TestPlanesAABB(frustum, bounds)) continue;
+            }
+#endif
+            DrawSingleBuilding(lot, block, selected, PrefabMetadataLookup);
         }
     }
 
-    private static void DrawSingleBuilding(CityLot lot, CityData cityData, bool isSelected)
+    private static void DrawSingleBuilding(
+        CityLot lot,
+        CityBlock block,
+        bool isSelected,
+        Dictionary<ZoneType, List<CityBuilderPrefab>> prefabMetadataByZone)
     {
-        CityBlock block = cityData.GetBlock(lot.blockID);
-        if (block == null) return;
-
-        Color buildingColor = cityData.GetZoneColor(block.zoning);
+        Color buildingColor = block.zoning != null ? block.zoning.zoneColor : Color.white;
         float height = lot.buildingHeight;
 
         // Disegna outline del lotto al suolo
@@ -734,7 +891,11 @@ public static class CityRenderer
             Quaternion rotation = Quaternion.LookRotation(lotForward, Vector3.up);
             float buildingW = lotWidth;
             float buildingD = lotDepth;
-            if (TryGetLotPrefabMetadata(block.zoning, lot, out CityBuilderPrefab metadata))
+            if (TryGetLotPrefabMetadata(
+                    block.zoning,
+                    lot,
+                    prefabMetadataByZone,
+                    out CityBuilderPrefab metadata))
             {
                 Vector2 footprint = metadata.GetLayoutFootprintSize();
                 buildingW = footprint.x;
@@ -786,6 +947,7 @@ public static class CityRenderer
     private static bool TryGetLotPrefabMetadata(
         ZoneType zone,
         CityLot lot,
+        Dictionary<ZoneType, List<CityBuilderPrefab>> cache,
         out CityBuilderPrefab metadata)
     {
         metadata = null;
@@ -794,25 +956,30 @@ public static class CityRenderer
             return false;
         }
 
-        List<ZonePrefabSpawnEntry> entries = zone.GetValidPrefabEntries();
-        int metadataIndex = 0;
-        for (int i = 0; i < entries.Count; i++)
+        List<CityBuilderPrefab> metadataEntries;
+        if (!cache.TryGetValue(zone, out metadataEntries))
         {
-            GameObject prefab = entries[i] != null ? entries[i].prefab : null;
-            CityBuilderPrefab candidate = prefab != null
-                ? prefab.GetComponent<CityBuilderPrefab>()
-                : null;
-            if (candidate == null)
+            metadataEntries = new List<CityBuilderPrefab>();
+            cache[zone] = metadataEntries;
+        }
+        if (PreparedPrefabMetadataZones.Add(zone))
+        {
+            metadataEntries.Clear();
+            List<ZonePrefabSpawnEntry> entries = zone.GetValidPrefabEntries();
+            for (int i = 0; i < entries.Count; i++)
             {
-                continue;
+                GameObject prefab = entries[i] != null ? entries[i].prefab : null;
+                CityBuilderPrefab candidate = prefab != null
+                    ? prefab.GetComponent<CityBuilderPrefab>()
+                    : null;
+                if (candidate != null) metadataEntries.Add(candidate);
             }
+        }
 
-            if (metadataIndex == lot.assignedPrefabIndex)
-            {
-                metadata = candidate;
-                return true;
-            }
-            metadataIndex++;
+        if (lot.assignedPrefabIndex < metadataEntries.Count)
+        {
+            metadata = metadataEntries[lot.assignedPrefabIndex];
+            return metadata != null;
         }
 
         return false;

@@ -71,11 +71,27 @@ public static class CityRoadMeshGenerationHost
                 continue;
             }
 
-            int samples = segment.IsCurved() ? 32 : 2;
-            var points = new List<Vector3>(samples + 1);
-            for (int i = 0; i <= samples; i++)
+            var points = new List<Vector3>();
+            if (segment.IsCurved())
             {
-                points.Add(CityRoadGeometry.EvaluatePoint(data, segment, i / (float)samples));
+                float tolerance = Mathf.Clamp(
+                    CityRoadGeometry.GetRoadWidth(data, segment) * 0.025f,
+                    0.02f,
+                    0.25f);
+                points.Add(CityRoadGeometry.EvaluatePoint(data, segment, 0f));
+                AppendAdaptiveBezier(
+                    points,
+                    CityRoadGeometry.EvaluatePoint(data, segment, 0f),
+                    segment.controlPointA,
+                    segment.controlPointB,
+                    CityRoadGeometry.EvaluatePoint(data, segment, 1f),
+                    tolerance,
+                    0);
+            }
+            else
+            {
+                points.Add(CityRoadGeometry.EvaluatePoint(data, segment, 0f));
+                points.Add(CityRoadGeometry.EvaluatePoint(data, segment, 1f));
             }
 
             RoadProfile profile = segment.roadProfile != null
@@ -90,7 +106,10 @@ public static class CityRoadMeshGenerationHost
                 intersectionClearance = profile != null ? profile.intersectionClearanceRadius : 0f,
                 profile = profile,
                 material = profile != null ? profile.meshMaterial : null,
-                points = points
+                points = points,
+                hasBezierControls = segment.IsCurved(),
+                controlPointA = segment.controlPointA,
+                controlPointB = segment.controlPointB
             });
         }
 
@@ -127,6 +146,49 @@ public static class CityRoadMeshGenerationHost
             paths = paths,
             junctions = junctions
         };
+    }
+
+    private static void AppendAdaptiveBezier(
+        List<Vector3> points,
+        Vector3 p0,
+        Vector3 p1,
+        Vector3 p2,
+        Vector3 p3,
+        float tolerance,
+        int depth)
+    {
+        const int maxDepth = 8;
+        float flatness = Mathf.Max(
+            DistanceToLineSegment(p1, p0, p3),
+            DistanceToLineSegment(p2, p0, p3));
+        if (depth >= maxDepth || flatness <= tolerance)
+        {
+            points.Add(p3);
+            return;
+        }
+
+        Vector3 p01 = (p0 + p1) * 0.5f;
+        Vector3 p12 = (p1 + p2) * 0.5f;
+        Vector3 p23 = (p2 + p3) * 0.5f;
+        Vector3 p012 = (p01 + p12) * 0.5f;
+        Vector3 p123 = (p12 + p23) * 0.5f;
+        Vector3 midpoint = (p012 + p123) * 0.5f;
+
+        AppendAdaptiveBezier(points, p0, p01, p012, midpoint, tolerance, depth + 1);
+        AppendAdaptiveBezier(points, midpoint, p123, p23, p3, tolerance, depth + 1);
+    }
+
+    private static float DistanceToLineSegment(Vector3 point, Vector3 start, Vector3 end)
+    {
+        Vector3 segment = end - start;
+        float lengthSqr = segment.sqrMagnitude;
+        if (lengthSqr <= 0.000001f)
+        {
+            return Vector3.Distance(point, start);
+        }
+
+        float t = Mathf.Clamp01(Vector3.Dot(point - start, segment) / lengthSqr);
+        return Vector3.Distance(point, start + segment * t);
     }
 
     private static RoadMeshBuildResult Failure(string message)

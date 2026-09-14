@@ -104,6 +104,28 @@ public sealed class CityRoadElementInspectorWindow : EditorWindow
         EditorGUILayout.LabelField("ID", node.id.ToString());
         EditorGUILayout.LabelField("Strade collegate", connections.ToString());
 
+        Vector3 newPosition = EditorGUILayout.Vector3Field("Posizione", node.position);
+        if (newPosition != node.position)
+        {
+            Undo.RecordObject(data, "Move City Node");
+            node.position = newPosition;
+            EditorUtility.SetDirty(data);
+            SceneView.RepaintAll();
+        }
+
+        EditorGUILayout.BeginHorizontal();
+        if (GUILayout.Button("Sposta in scena", GUILayout.Height(26f)))
+        {
+            manager.SetMode(CityManager.BuildMode.Idle);
+            SceneView.RepaintAll();
+        }
+        if (GUILayout.Button("Connetti da qui", GUILayout.Height(26f)))
+        {
+            manager.SetMode(CityManager.BuildMode.ConnectNodes);
+            SceneView.RepaintAll();
+        }
+        EditorGUILayout.EndHorizontal();
+
         CityRoundaboutSettings settings =
             node.roundabout ?? new CityRoundaboutSettings();
         EditorGUI.BeginChangeCheck();
@@ -163,6 +185,15 @@ public sealed class CityRoadElementInspectorWindow : EditorWindow
             EditorUtility.SetDirty(data);
             SceneView.RepaintAll();
         }
+
+        EditorGUILayout.Space(8);
+        GUI.backgroundColor = new Color(1f, 0.45f, 0.4f);
+        if (GUILayout.Button("Elimina punto...", GUILayout.Height(28f)) &&
+            CitySceneHandle.DeleteNodeWithConfirmation(manager, node.id))
+        {
+            GUIUtility.ExitGUI();
+        }
+        GUI.backgroundColor = Color.white;
     }
 
     private void DrawSegment(CityData data, CitySegment segment)
@@ -179,6 +210,27 @@ public sealed class CityRoadElementInspectorWindow : EditorWindow
         EditorGUILayout.LabelField(
             "Larghezza",
             CityRoadGeometry.GetRoadWidth(data, segment).ToString("F2") + " m");
+
+        EditorGUILayout.BeginHorizontal();
+        if (GUILayout.Button("Seleziona punto A"))
+        {
+            manager.SetSelectedNodeID(segment.nodeA_ID);
+            SceneView.RepaintAll();
+            GUIUtility.ExitGUI();
+        }
+        if (GUILayout.Button("Seleziona punto B"))
+        {
+            manager.SetSelectedNodeID(segment.nodeB_ID);
+            SceneView.RepaintAll();
+            GUIUtility.ExitGUI();
+        }
+        EditorGUILayout.EndHorizontal();
+
+        if (GUILayout.Button("+ Inserisci punto al centro", GUILayout.Height(28f)))
+        {
+            CitySceneHandle.SplitSegment(manager, segment.id);
+            GUIUtility.ExitGUI();
+        }
 
         List<RoadProfile> profiles = RoadProfileEditorUtility.LoadRoadProfiles(data);
         string[] labels = new string[profiles.Count + 1];
@@ -223,6 +275,15 @@ public sealed class CityRoadElementInspectorWindow : EditorWindow
             EditorUtility.SetDirty(data);
             SceneView.RepaintAll();
         }
+
+        EditorGUILayout.Space(8);
+        GUI.backgroundColor = new Color(1f, 0.45f, 0.4f);
+        if (GUILayout.Button("Elimina segmento...", GUILayout.Height(28f)) &&
+            CitySceneHandle.DeleteSegmentWithConfirmation(manager, segment.id))
+        {
+            GUIUtility.ExitGUI();
+        }
+        GUI.backgroundColor = Color.white;
     }
 }
 }

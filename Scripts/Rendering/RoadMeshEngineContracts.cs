@@ -32,6 +32,69 @@ public sealed class RoadPathBuildData
     public RoadProfile profile;
     public Material material;
     public IReadOnlyList<Vector3> points;
+    public bool hasBezierControls;
+    public Vector3 controlPointA;
+    public Vector3 controlPointB;
+}
+
+[Serializable]
+public sealed class GeNaRoadProfileMapping
+{
+    [Tooltip("Tipo di strada del City Builder associato a queste impostazioni GeNa.")]
+    public RoadProfile cityRoadProfile;
+    [Tooltip("GeNaRoadProfile usato per generare i segmenti di questo tipo.")]
+    public UnityEngine.Object geNaRoadProfile;
+    public bool overrideRoadWidth;
+    [Min(0.5f)] public float roadWidth = 6.2f;
+    public bool smoothSpline = true;
+    [Range(0f, 1f)] public float smoothStrength = 0.8f;
+    public bool levelIntersectionTangents = true;
+    [Range(0.8f, 1.2f)] public float intersectionSize = 1f;
+    public bool useSlopedCrossSection;
+    public bool conformToGround;
+    [Range(0f, 20f)] public float groundAttractDistance;
+    public bool addCollider = true;
+    public bool raycastTerrainOnly = true;
+    public bool splitAtTerrains = true;
+    public bool castShadows;
+    public bool receiveShadows = true;
+    public bool attachCarveExtension;
+    [Min(0f)] public float carveShoulder = 3f;
+    public bool attachClearTreesExtension;
+    public bool attachClearDetailsExtension;
+    public bool attachClearCollidersExtension;
+    public bool attachTerrainTextureExtension;
+    [Min(0)] public int terrainTexturePrototypeIndex;
+}
+
+[Serializable]
+public sealed class GeNaRoadMeshSettings
+{
+    public bool overrideRoadWidth;
+    [Min(0.5f)] public float roadWidth = 6.2f;
+    public bool smoothSpline = true;
+    [Range(0f, 1f)] public float smoothStrength = 0.8f;
+    public bool levelIntersectionTangents = true;
+    [Range(0.8f, 1.2f)] public float intersectionSize = 1f;
+    public bool useSlopedCrossSection;
+    public bool conformToGround;
+    [Range(0f, 20f)] public float groundAttractDistance;
+    public bool addCollider = true;
+    public bool raycastTerrainOnly = true;
+    public bool splitAtTerrains = true;
+    public bool castShadows;
+    public bool receiveShadows = true;
+    [Tooltip("Profilo GeNa opzionale. Rimane UnityEngine.Object per non creare una dipendenza hard da GeNa.")]
+    public UnityEngine.Object roadProfile;
+    public bool attachCarveExtension;
+    [Min(0f)] public float carveShoulder = 3f;
+    public bool attachClearTreesExtension;
+    public bool attachClearDetailsExtension;
+    public bool attachClearCollidersExtension;
+    public bool attachTerrainTextureExtension;
+    [Min(0)] public int terrainTexturePrototypeIndex;
+    [Tooltip("Associazione tra RoadProfile City Builder e profilo/proprietà GeNa.")]
+    public List<GeNaRoadProfileMapping> profileMappings = new List<GeNaRoadProfileMapping>();
 }
 
 public sealed class RoadJunctionBuildData
@@ -103,5 +166,18 @@ public interface IRoadMeshGenerationEngine
 {
     RoadMeshBuildResult Build(RoadNetworkBuildRequest request);
     bool Clear(RoadNetworkBuildRequest request);
+}
+
+[DisallowMultipleComponent]
+public sealed class RoadMeshGeneratedOutput : MonoBehaviour
+{
+    [SerializeField] private string engineId;
+
+    public string EngineId => engineId;
+
+    public void Initialize(string value)
+    {
+        engineId = value;
+    }
 }
 }

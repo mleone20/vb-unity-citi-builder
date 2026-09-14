@@ -128,10 +128,22 @@ Aprire la finestra principale: **Window → BSC City Builder**
 | **Statistics** | Metriche città (nodi, segmenti, isolati, lotti) |
 
 ### Interazione Scene View
-`CitySceneHandle` gestisce i seguenti shortcut in modalità editing:
-- Click sinistro → piazza nodo
-- Drag nodo → connetti segmento
-- Click isolato → seleziona per zonizzazione
+L'overlay **Punti strada** nella Scene View espone sempre la modalità corrente e le azioni
+disponibili:
+
+- **Seleziona / Sposta**: click su un punto, poi trascina il gizmo; click su una strada per
+  selezionarla.
+- **Aggiungi**: click sul terreno per creare un punto; `Shift+click` crea e collega punti in
+  sequenza.
+- **Connetti**: click sul punto iniziale e poi su quello finale.
+- `Shift+click` su una strada in modalità Seleziona inserisce un punto nella posizione cliccata,
+  preservando la forma delle curve Bézier.
+- `Canc` elimina il punto o segmento selezionato dopo una conferma; `Esc` annulla modalità e
+  selezione.
+
+Le stesse azioni sono disponibili nell'Inspector della selezione. Eliminare un punto rimuove
+anche i segmenti collegati; eliminare un segmento conserva i due punti estremi. Tutte le modifiche
+supportano Undo (`Ctrl+Z`).
 
 ### Prefab Building
 Aggiungere il componente **`CityBuilderPrefab`** a ogni prefab edificio:

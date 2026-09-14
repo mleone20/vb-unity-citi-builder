@@ -18,6 +18,7 @@ public class CityManager : MonoBehaviour
     [SerializeField] private CityData cityData;
     [SerializeField] private CityConfig cityConfig;
     [SerializeField] private string roadMeshEngineId = "bsc.default-road-mesh";
+    [SerializeField] private GeNaRoadMeshSettings geNaRoadMeshSettings = new GeNaRoadMeshSettings();
 
     [Header("Stato Editor")]
     [SerializeField] private BuildMode currentMode = BuildMode.Idle;
@@ -25,6 +26,16 @@ public class CityManager : MonoBehaviour
     [SerializeField] private int selectedSegmentID = -1;
     [SerializeField] private int selectedBlockID = -1;
     [SerializeField] private int selectedLotID = -1;
+
+    [Header("Visualizzazione Scene View")]
+    [SerializeField] private bool showRoadVisualization = true;
+    [SerializeField] private bool showBlockVisualization = true;
+    [SerializeField] private bool showLotVisualization = true;
+
+    [System.NonSerialized] private int bulkEditDepth;
+    [System.NonSerialized] private Dictionary<ulong, CitySegment> bulkSegmentsByPair;
+    [System.NonSerialized] private Dictionary<Vector3Int, List<CityNode>> bulkNodesByCell;
+    [System.NonSerialized] private float bulkNodeCellSize;
 
     public enum BuildMode
     {
@@ -49,16 +60,19 @@ public class CityManager : MonoBehaviour
     private void OnDrawGizmos()
     {
         if (cityData == null) return;
-        CityRenderer.DrawRoads(cityData, selectedNodeID, selectedSegmentID);
-        CityRenderer.DrawBlocks(cityData, selectedBlockID);
-        CityRenderer.DrawBuildings(cityData, selectedLotID);
+        if (showRoadVisualization)
+            CityRenderer.DrawRoads(cityData, selectedNodeID, selectedSegmentID);
+        if (showBlockVisualization)
+            CityRenderer.DrawBlocks(cityData, selectedBlockID);
+        if (showLotVisualization)
+            CityRenderer.DrawBuildings(cityData, selectedLotID);
     }
 #endif
 
 #if UNITY_EDITOR
     private void RecordCityDataUndo(string actionName)
     {
-        if (cityData != null)
+        if (cityData != null && bulkEditDepth == 0)
         {
             UnityEditor.Undo.RecordObject(cityData, actionName);
         }
@@ -82,8 +96,11 @@ public class CityManager : MonoBehaviour
         int nodeID = cityData.GetNextNodeID();
         CityNode newNode = new CityNode(nodeID, position);
         cityData.nodes.Add(newNode);
+#if UNITY_EDITOR
+        if (bulkEditDepth == 0) UnityEditor.EditorUtility.SetDirty(cityData);
+#endif
+        AddNodeToBulkSpatialIndex(newNode);
 
-        Debug.Log($"[CityManager] Nodo aggiunto: ID={nodeID}, Pos={position}");
         return newNode;
     }
 
@@ -104,6 +121,10 @@ public class CityManager : MonoBehaviour
             var seg = cityData.segments[i];
             if (seg.nodeA_ID == nodeID || seg.nodeB_ID == nodeID)
             {
+                if (selectedSegmentID == seg.id)
+                {
+                    selectedSegmentID = -1;
+                }
                 CityNode otherA = cityData.GetNode(seg.nodeA_ID);
                 CityNode otherB = cityData.GetNode(seg.nodeB_ID);
 
@@ -122,6 +143,13 @@ public class CityManager : MonoBehaviour
         }
 
         cityData.nodes.Remove(node);
+        if (selectedNodeID == nodeID)
+        {
+            selectedNodeID = -1;
+        }
+#if UNITY_EDITOR
+        UnityEditor.EditorUtility.SetDirty(cityData);
+#endif
         Debug.Log($"[CityManager] Nodo rimosso: ID={nodeID}");
     }
 
@@ -132,7 +160,10 @@ public class CityManager : MonoBehaviour
 
     public CityNode FindNearestNode(Vector3 position, float threshold = 1.0f)
     {
-        return cityData?.FindNearestNode(position, threshold);
+        if (cityData == null) return null;
+        return bulkEditDepth > 0
+            ? FindNearestNodeBulk(position, threshold)
+            : cityData.FindNearestNode(position, threshold);
     }
 
     public CitySegment FindNearestSegment(Vector3 position, float threshold = 1.5f)
@@ -159,11 +190,18 @@ public class CityManager : MonoBehaviour
             return null;
         }
 
-        // Evita segmenti duplicati
-        var existing = cityData.segments.Find(s => 
-            (s.nodeA_ID == nodeA_ID && s.nodeB_ID == nodeB_ID) ||
-            (s.nodeA_ID == nodeB_ID && s.nodeB_ID == nodeA_ID)
-        );
+        // Evita segmenti duplicati. Durante la generazione bulk usa l'indice O(1).
+        CitySegment existing;
+        if (bulkSegmentsByPair != null)
+        {
+            bulkSegmentsByPair.TryGetValue(GetSegmentPairKey(nodeA_ID, nodeB_ID), out existing);
+        }
+        else
+        {
+            existing = cityData.segments.Find(s =>
+                (s.nodeA_ID == nodeA_ID && s.nodeB_ID == nodeB_ID) ||
+                (s.nodeA_ID == nodeB_ID && s.nodeB_ID == nodeA_ID));
+        }
 
         if (existing != null)
         {
@@ -187,10 +225,16 @@ public class CityManager : MonoBehaviour
         CityRoadGeometry.ResetBezierHandles(cityData, newSegment);
         
         cityData.segments.Add(newSegment);
+        if (bulkSegmentsByPair != null)
+        {
+            bulkSegmentsByPair[GetSegmentPairKey(nodeA_ID, nodeB_ID)] = newSegment;
+        }
         nodeA.connectedSegmentIDs.Add(segmentID);
         nodeB.connectedSegmentIDs.Add(segmentID);
+#if UNITY_EDITOR
+        if (bulkEditDepth == 0) UnityEditor.EditorUtility.SetDirty(cityData);
+#endif
 
-        Debug.Log($"[CityManager] Segmento aggiunto: ID={segmentID}, tra nodi {nodeA_ID}-{nodeB_ID}");
         return newSegment;
     }
 
@@ -217,7 +261,105 @@ public class CityManager : MonoBehaviour
         }
 
         cityData.segments.Remove(segment);
+#if UNITY_EDITOR
+        UnityEditor.EditorUtility.SetDirty(cityData);
+#endif
         Debug.Log($"[CityManager] Segmento rimosso: ID={segmentID}");
+    }
+
+    /// <summary>
+    /// Inserisce un nodo lungo un segmento e lo sostituisce con due segmenti.
+    /// Per le curve Bezier usa de Casteljau, quindi la forma non cambia.
+    /// </summary>
+    public CityNode SplitSegment(int segmentID, float t = 0.5f)
+    {
+        if (cityData == null)
+        {
+            return null;
+        }
+
+        CitySegment source = cityData.GetSegment(segmentID);
+        CityNode nodeA = source != null ? cityData.GetNode(source.nodeA_ID) : null;
+        CityNode nodeB = source != null ? cityData.GetNode(source.nodeB_ID) : null;
+        if (source == null || nodeA == null || nodeB == null)
+        {
+            Debug.LogWarning($"[CityManager] Impossibile dividere il segmento {segmentID}: estremi non validi.");
+            return null;
+        }
+
+        t = Mathf.Clamp(t, 0.05f, 0.95f);
+#if UNITY_EDITOR
+        RecordCityDataUndo("Insert Road Node");
+#endif
+
+        Vector3 splitPosition;
+        Vector3 leftControlA = Vector3.zero;
+        Vector3 leftControlB = Vector3.zero;
+        Vector3 rightControlA = Vector3.zero;
+        Vector3 rightControlB = Vector3.zero;
+        if (source.IsCurved())
+        {
+            Vector3 p01 = Vector3.Lerp(nodeA.position, source.controlPointA, t);
+            Vector3 p12 = Vector3.Lerp(source.controlPointA, source.controlPointB, t);
+            Vector3 p23 = Vector3.Lerp(source.controlPointB, nodeB.position, t);
+            Vector3 p012 = Vector3.Lerp(p01, p12, t);
+            Vector3 p123 = Vector3.Lerp(p12, p23, t);
+            splitPosition = Vector3.Lerp(p012, p123, t);
+            leftControlA = p01;
+            leftControlB = p012;
+            rightControlA = p123;
+            rightControlB = p23;
+        }
+        else
+        {
+            splitPosition = Vector3.Lerp(nodeA.position, nodeB.position, t);
+        }
+
+        int newNodeID = cityData.GetNextNodeID();
+        var newNode = new CityNode(newNodeID, splitPosition);
+        int leftID = cityData.GetNextSegmentID();
+        int rightID = cityData.GetNextSegmentID();
+        var left = new CitySegment(leftID, nodeA.id, newNodeID, source.width)
+        {
+            roadProfile = source.roadProfile,
+            geometryType = source.geometryType
+        };
+        var right = new CitySegment(rightID, newNodeID, nodeB.id, source.width)
+        {
+            roadProfile = source.roadProfile,
+            geometryType = source.geometryType
+        };
+
+        if (source.IsCurved())
+        {
+            left.controlPointA = leftControlA;
+            left.controlPointB = leftControlB;
+            right.controlPointA = rightControlA;
+            right.controlPointB = rightControlB;
+        }
+        else
+        {
+            left.ResetBezierHandles(nodeA.position, splitPosition);
+            right.ResetBezierHandles(splitPosition, nodeB.position);
+        }
+
+        nodeA.connectedSegmentIDs.Remove(source.id);
+        nodeB.connectedSegmentIDs.Remove(source.id);
+        nodeA.connectedSegmentIDs.Add(left.id);
+        nodeB.connectedSegmentIDs.Add(right.id);
+        newNode.connectedSegmentIDs.Add(left.id);
+        newNode.connectedSegmentIDs.Add(right.id);
+        cityData.segments.Remove(source);
+        cityData.nodes.Add(newNode);
+        cityData.segments.Add(left);
+        cityData.segments.Add(right);
+
+        SetSelectedNodeID(newNode.id);
+#if UNITY_EDITOR
+        UnityEditor.EditorUtility.SetDirty(cityData);
+#endif
+        Debug.Log($"[CityManager] Nodo {newNode.id} inserito nel segmento {segmentID}.");
+        return newNode;
     }
 
     public CitySegment GetSegment(int segmentID)
@@ -447,6 +589,161 @@ public class CityManager : MonoBehaviour
     public void SetCityConfig(CityConfig config) => cityConfig = config;
     public string GetRoadMeshEngineId() => roadMeshEngineId;
     public void SetRoadMeshEngineId(string engineId) => roadMeshEngineId = engineId;
+    public GeNaRoadMeshSettings GetGeNaRoadMeshSettings()
+    {
+        if (geNaRoadMeshSettings == null)
+        {
+            geNaRoadMeshSettings = new GeNaRoadMeshSettings();
+        }
+        return geNaRoadMeshSettings;
+    }
+
+    public bool GetShowRoadVisualization() => showRoadVisualization;
+    public bool GetShowBlockVisualization() => showBlockVisualization;
+    public bool GetShowLotVisualization() => showLotVisualization;
+
+    public void SetSceneVisualization(bool showRoads, bool showBlocks, bool showLots)
+    {
+        showRoadVisualization = showRoads;
+        showBlockVisualization = showBlocks;
+        showLotVisualization = showLots;
+    }
+
+    /// <summary>
+    /// Raggruppa una generazione massiva in un solo snapshot Undo e abilita
+    /// indici temporanei O(1) per nodi vicini e segmenti duplicati.
+    /// Chiamare sempre EndBulkEdit in un blocco finally.
+    /// </summary>
+    public void BeginBulkEdit(string actionName)
+    {
+        if (cityData == null)
+        {
+            return;
+        }
+
+        if (bulkEditDepth == 0)
+        {
+#if UNITY_EDITOR
+            UnityEditor.Undo.RegisterCompleteObjectUndo(
+                cityData,
+                string.IsNullOrWhiteSpace(actionName) ? "Modify City" : actionName);
+#endif
+            bulkSegmentsByPair = new Dictionary<ulong, CitySegment>(cityData.segments.Count);
+            for (int i = 0; i < cityData.segments.Count; i++)
+            {
+                CitySegment segment = cityData.segments[i];
+                if (segment != null)
+                {
+                    bulkSegmentsByPair[GetSegmentPairKey(segment.nodeA_ID, segment.nodeB_ID)] = segment;
+                }
+            }
+            bulkNodesByCell = null;
+            bulkNodeCellSize = 0f;
+        }
+        bulkEditDepth++;
+    }
+
+    public void EndBulkEdit()
+    {
+        if (bulkEditDepth <= 0)
+        {
+            return;
+        }
+
+        bulkEditDepth--;
+        if (bulkEditDepth != 0)
+        {
+            return;
+        }
+
+        bulkSegmentsByPair = null;
+        bulkNodesByCell = null;
+        bulkNodeCellSize = 0f;
+#if UNITY_EDITOR
+        if (cityData != null) UnityEditor.EditorUtility.SetDirty(cityData);
+#endif
+    }
+
+    private CityNode FindNearestNodeBulk(Vector3 position, float threshold)
+    {
+        threshold = Mathf.Max(0.01f, threshold);
+        if (bulkNodesByCell == null || !Mathf.Approximately(bulkNodeCellSize, threshold))
+        {
+            RebuildBulkNodeSpatialIndex(threshold);
+        }
+
+        Vector3Int center = GetBulkNodeCell(position);
+        float thresholdSquared = threshold * threshold;
+        CityNode nearest = null;
+        float nearestSquared = thresholdSquared;
+        for (int x = -1; x <= 1; x++)
+        {
+            for (int z = -1; z <= 1; z++)
+            {
+                List<CityNode> bucket;
+                if (!bulkNodesByCell.TryGetValue(center + new Vector3Int(x, 0, z), out bucket))
+                {
+                    continue;
+                }
+                for (int i = 0; i < bucket.Count; i++)
+                {
+                    CityNode candidate = bucket[i];
+                    float deltaX = candidate.position.x - position.x;
+                    float deltaZ = candidate.position.z - position.z;
+                    float distanceSquared = deltaX * deltaX + deltaZ * deltaZ;
+                    if (distanceSquared <= nearestSquared)
+                    {
+                        nearestSquared = distanceSquared;
+                        nearest = candidate;
+                    }
+                }
+            }
+        }
+        return nearest;
+    }
+
+    private void RebuildBulkNodeSpatialIndex(float cellSize)
+    {
+        bulkNodeCellSize = cellSize;
+        bulkNodesByCell = new Dictionary<Vector3Int, List<CityNode>>();
+        for (int i = 0; i < cityData.nodes.Count; i++)
+        {
+            AddNodeToBulkSpatialIndex(cityData.nodes[i]);
+        }
+    }
+
+    private void AddNodeToBulkSpatialIndex(CityNode node)
+    {
+        if (node == null || bulkNodesByCell == null)
+        {
+            return;
+        }
+
+        Vector3Int cell = GetBulkNodeCell(node.position);
+        List<CityNode> bucket;
+        if (!bulkNodesByCell.TryGetValue(cell, out bucket))
+        {
+            bucket = new List<CityNode>();
+            bulkNodesByCell[cell] = bucket;
+        }
+        bucket.Add(node);
+    }
+
+    private Vector3Int GetBulkNodeCell(Vector3 position)
+    {
+        float inverse = 1f / Mathf.Max(0.01f, bulkNodeCellSize);
+        return new Vector3Int(
+            Mathf.FloorToInt(position.x * inverse),
+            0,
+            Mathf.FloorToInt(position.z * inverse));
+    }
+
+    private static ulong GetSegmentPairKey(int nodeAID, int nodeBID)
+    {
+        uint min = (uint)Mathf.Min(nodeAID, nodeBID);
+        uint max = (uint)Mathf.Max(nodeAID, nodeBID);
+        return ((ulong)min << 32) | max;
+    }
 
     public void SetSegmentRoadProfile(int segmentID, RoadProfile roadProfile)
     {

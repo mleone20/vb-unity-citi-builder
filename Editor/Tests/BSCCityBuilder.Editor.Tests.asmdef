@@ -1,0 +1,14 @@
+{
+    "name": "BSCCityBuilder.Editor.Tests",
+    "references": [
+        "BSCCityBuilder.Runtime",
+        "BSCCityBuilder.Editor"
+    ],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "autoReferenced": false
+}

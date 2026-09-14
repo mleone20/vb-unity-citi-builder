@@ -466,13 +466,23 @@ public class CityBuilderWindow : EditorWindow
         switch (currentMode)
         {
             case CityManager.BuildMode.Idle:
-                EditorGUILayout.HelpBox("Clicca un nodo per selezionarlo. Clicca un segmento per modificarne il profilo.", MessageType.Info);
+                EditorGUILayout.HelpBox(
+                    "Clicca un punto per selezionarlo e trascina il gizmo per spostarlo. " +
+                    "Clicca una strada per modificarla; Shift+click sulla strada inserisce un nuovo punto. " +
+                    "Canc elimina la selezione, Esc annulla.",
+                    MessageType.Info);
                 break;
             case CityManager.BuildMode.AddNodes:
-                EditorGUILayout.HelpBox("Clicca nella Scene View per aggiungere nuovi nodi stradali.", MessageType.Info);
+                EditorGUILayout.HelpBox(
+                    "Clicca nella Scene View per aggiungere un punto. Tieni premuto Shift per creare " +
+                    "e collegare più punti in sequenza. Cliccare un punto esistente lo seleziona.",
+                    MessageType.Info);
                 break;
             case CityManager.BuildMode.ConnectNodes:
-                EditorGUILayout.HelpBox("Clicca due nodi in sequenza per collegarli con un segmento.", MessageType.Info);
+                EditorGUILayout.HelpBox(
+                    "Clicca il punto di partenza e poi quello di arrivo. Il punto di partenza resta " +
+                    "evidenziato finché la connessione non è completata o annullata con Esc.",
+                    MessageType.Info);
                 break;
         }
 
@@ -843,6 +853,42 @@ public class CityBuilderWindow : EditorWindow
     {
         EditorGUILayout.HelpBox("Utilita di manutenzione dati e azioni correttive sul city graph.", MessageType.Info);
 
+        DrawSubHeader("PRESTAZIONI SCENE VIEW");
+        EditorGUI.BeginChangeCheck();
+        bool showRoads = EditorGUILayout.Toggle("Rete stradale", cityManager.GetShowRoadVisualization());
+        bool showBlocks = EditorGUILayout.Toggle("Blocchi", cityManager.GetShowBlockVisualization());
+        bool showLots = EditorGUILayout.Toggle("Lotti e volumi edifici", cityManager.GetShowLotVisualization());
+        if (EditorGUI.EndChangeCheck())
+        {
+            Undo.RecordObject(cityManager, "Change Scene View Visualization");
+            cityManager.SetSceneVisualization(showRoads, showBlocks, showLots);
+            EditorUtility.SetDirty(cityManager);
+            SceneView.RepaintAll();
+        }
+
+        EditorGUILayout.BeginHorizontal();
+        if (GUILayout.Button("Solo strade"))
+        {
+            Undo.RecordObject(cityManager, "Set Lightweight Scene View");
+            cityManager.SetSceneVisualization(true, false, false);
+            EditorUtility.SetDirty(cityManager);
+            SceneView.RepaintAll();
+        }
+        if (GUILayout.Button("Mostra tutto"))
+        {
+            Undo.RecordObject(cityManager, "Show All City Visualizations");
+            cityManager.SetSceneVisualization(true, true, true);
+            EditorUtility.SetDirty(cityManager);
+            SceneView.RepaintAll();
+        }
+        EditorGUILayout.EndHorizontal();
+        EditorGUILayout.HelpBox(
+            "Il renderer riduce automaticamente dettagli e distanze nelle città grandi. " +
+            "Usa Solo strade mentre modifichi reti molto estese.",
+            MessageType.Info);
+
+        EditorGUILayout.Space(8);
+
         CityConfigEditorToolsRegistry.DrawTools(proceduralConfig, cityManager);
 
         GUI.backgroundColor = new Color(0.3f, 0.8f, 0.8f);
@@ -1098,6 +1144,25 @@ public class CityBuilderWindow : EditorWindow
             EditorGUILayout.LabelField("Lunghezza: " + CityRoadGeometry.EstimateLength(cityData, selectedSegment).ToString("F2") + " m", EditorStyles.miniLabel);
             EditorGUILayout.LabelField("Larghezza: " + CityRoadGeometry.GetRoadWidth(cityData, selectedSegment).ToString("F2") + " m", EditorStyles.miniLabel);
 
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("Seleziona A", buttonStyle) && nodeA != null)
+            {
+                cityManager.SetSelectedNodeID(nodeA.id);
+                SceneView.RepaintAll();
+            }
+            if (GUILayout.Button("Seleziona B", buttonStyle) && nodeB != null)
+            {
+                cityManager.SetSelectedNodeID(nodeB.id);
+                SceneView.RepaintAll();
+            }
+            EditorGUILayout.EndHorizontal();
+
+            if (GUILayout.Button("+ Inserisci punto al centro", actionButtonStyle))
+            {
+                CitySceneHandle.SplitSegment(cityManager, selectedSegment.id);
+                GUIUtility.ExitGUI();
+            }
+
             EditorGUILayout.Space(4);
             EditorGUILayout.LabelField("Profilo:", EditorStyles.boldLabel);
             List<RoadProfile> roadProfiles = RoadProfileEditorUtility.LoadRoadProfiles(cityData);
@@ -1145,6 +1210,17 @@ public class CityBuilderWindow : EditorWindow
             {
                 EditorGUILayout.HelpBox("Converti in Bezier per modificare le maniglie in Scene View.", MessageType.Info);
             }
+
+            EditorGUILayout.Space(8);
+            GUI.backgroundColor = new Color(1f, 0.45f, 0.4f);
+            if (GUILayout.Button("Elimina segmento...", buttonStyle))
+            {
+                if (CitySceneHandle.DeleteSegmentWithConfirmation(cityManager, selectedSegment.id))
+                {
+                    GUIUtility.ExitGUI();
+                }
+            }
+            GUI.backgroundColor = Color.white;
         }
 
         EditorGUILayout.EndScrollView();
@@ -1157,6 +1233,28 @@ public class CityBuilderWindow : EditorWindow
         EditorGUILayout.LabelField("ID: " + node.id, EditorStyles.miniLabel);
         int connections = node.connectedSegmentIDs != null ? node.connectedSegmentIDs.Count : 0;
         EditorGUILayout.LabelField("Strade collegate: " + connections, EditorStyles.miniLabel);
+
+        Vector3 newPosition = EditorGUILayout.Vector3Field("Posizione", node.position);
+        if (newPosition != node.position)
+        {
+            Undo.RecordObject(cityData, "Move City Node");
+            node.position = newPosition;
+            EditorUtility.SetDirty(cityData);
+            SceneView.RepaintAll();
+        }
+
+        EditorGUILayout.BeginHorizontal();
+        if (GUILayout.Button("Sposta in scena", buttonStyle))
+        {
+            cityManager.SetMode(CityManager.BuildMode.Idle);
+            SceneView.RepaintAll();
+        }
+        if (GUILayout.Button("Connetti da qui", buttonStyle))
+        {
+            cityManager.SetMode(CityManager.BuildMode.ConnectNodes);
+            SceneView.RepaintAll();
+        }
+        EditorGUILayout.EndHorizontal();
         EditorGUILayout.Space(5);
 
         EditorGUI.BeginChangeCheck();
@@ -1229,6 +1327,17 @@ public class CityBuilderWindow : EditorWindow
                 "Seleziona Roundabout per forzare una rotonda, oppure Auto per attivarla automaticamente quando il nodo ha almeno tre strade.",
                 MessageType.Info);
         }
+
+        EditorGUILayout.Space(8);
+        GUI.backgroundColor = new Color(1f, 0.45f, 0.4f);
+        if (GUILayout.Button("Elimina punto...", buttonStyle))
+        {
+            if (CitySceneHandle.DeleteNodeWithConfirmation(cityManager, node.id))
+            {
+                GUIUtility.ExitGUI();
+            }
+        }
+        GUI.backgroundColor = Color.white;
     }
 
     // ── Helper methods ─────────────────────────────────────────

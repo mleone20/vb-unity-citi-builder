@@ -50,6 +50,7 @@ public class CityData : ScriptableObject
     private int nextSegmentID = 0;
     private int nextBlockID = 0;
     private int nextLotID = 0;
+    [System.NonSerialized] private bool idCountersInitialized;
 
     /// <summary>
     /// Clona questo CityData (per salvataggi backup)
@@ -139,6 +140,7 @@ public class CityData : ScriptableObject
         clone.nextSegmentID = this.nextSegmentID;
         clone.nextBlockID = this.nextBlockID;
         clone.nextLotID = this.nextLotID;
+        clone.idCountersInitialized = true;
         
         return clone;
     }
@@ -176,6 +178,7 @@ public class CityData : ScriptableObject
         nextSegmentID = 0;
         nextBlockID = 0;
         nextLotID = 0;
+        idCountersInitialized = true;
     }
 
     // ========== GETTERS ==========
@@ -238,10 +241,59 @@ public class CityData : ScriptableObject
 
     // ========== ID GENERATION ==========
     
-    public int GetNextNodeID() => nextNodeID++;
-    public int GetNextSegmentID() => nextSegmentID++;
-    public int GetNextBlockID() => nextBlockID++;
-    public int GetNextLotID() => nextLotID++;
+    public int GetNextNodeID()
+    {
+        EnsureIDCounters();
+        return nextNodeID++;
+    }
+
+    public int GetNextSegmentID()
+    {
+        EnsureIDCounters();
+        return nextSegmentID++;
+    }
+
+    public int GetNextBlockID()
+    {
+        EnsureIDCounters();
+        return nextBlockID++;
+    }
+
+    public int GetNextLotID()
+    {
+        EnsureIDCounters();
+        return nextLotID++;
+    }
+
+    private void EnsureIDCounters()
+    {
+        if (idCountersInitialized)
+        {
+            return;
+        }
+
+        nextNodeID = 0;
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (nodes[i] != null) nextNodeID = Mathf.Max(nextNodeID, nodes[i].id + 1);
+        }
+        nextSegmentID = 0;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            if (segments[i] != null) nextSegmentID = Mathf.Max(nextSegmentID, segments[i].id + 1);
+        }
+        nextBlockID = 0;
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (blocks[i] != null) nextBlockID = Mathf.Max(nextBlockID, blocks[i].id + 1);
+        }
+        nextLotID = 0;
+        for (int i = 0; i < lots.Count; i++)
+        {
+            if (lots[i] != null) nextLotID = Mathf.Max(nextLotID, lots[i].id + 1);
+        }
+        idCountersInitialized = true;
+    }
 
     // ========== QUERY HELPER ==========
     
