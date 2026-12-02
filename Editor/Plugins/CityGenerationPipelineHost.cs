@@ -170,10 +170,18 @@ public static class CityGenerationPipelineHost
 
     public static CityGenerationReport GenerateAll(CityManager manager, CityConfig processConfig)
     {
-        return CityGenerationProgress.Run(
-            "Generazione completa della città",
-            "Preparazione della pipeline...",
-            () => GenerateAllCore(manager, processConfig));
+        manager?.BeginBulkEdit("Generate Complete City");
+        try
+        {
+            return CityGenerationProgress.Run(
+                "Generazione completa della città",
+                "Preparazione della pipeline...",
+                () => GenerateAllCore(manager, processConfig));
+        }
+        finally
+        {
+            manager?.EndBulkEdit();
+        }
     }
 
     private static CityGenerationReport GenerateAllCore(CityManager manager, CityConfig processConfig)
@@ -244,6 +252,8 @@ public static class CityGenerationPipelineHost
         int lots = GenerateLots(context.manager, context.config);
         total.lotsGenerated += lots;
 
+        CityGenerationValidator.AppendWarnings(context.cityData, total);
+
         return total;
     }
 
@@ -310,6 +320,104 @@ public static class CityGenerationPipelineHost
         }
 
         return total;
+    }
+}
+
+/// <summary>Controlli di qualità aggregati eseguiti al termine della pipeline.</summary>
+public static class CityGenerationValidator
+{
+    public static void AppendWarnings(CityData data, CityGenerationReport report)
+    {
+        if (data == null) return;
+        report.EnsureWarnings();
+        var nodes = new Dictionary<int, CityNode>(data.nodes.Count);
+        int isolated = 0;
+        for (int i = 0; i < data.nodes.Count; i++)
+        {
+            CityNode node = data.nodes[i];
+            if (node == null) continue;
+            nodes[node.id] = node;
+            if (node.connectedSegmentIDs == null || node.connectedSegmentIDs.Count == 0) isolated++;
+        }
+
+        int broken = 0;
+        int tooShort = 0;
+        for (int i = 0; i < data.segments.Count; i++)
+        {
+            CitySegment segment = data.segments[i];
+            CityNode a;
+            CityNode b;
+            if (segment == null || !nodes.TryGetValue(segment.nodeA_ID, out a) ||
+                !nodes.TryGetValue(segment.nodeB_ID, out b))
+            {
+                broken++;
+                continue;
+            }
+            float dx = a.position.x - b.position.x;
+            float dz = a.position.z - b.position.z;
+            if (dx * dx + dz * dz < 0.25f) tooShort++;
+        }
+
+        int invalidBlocks = 0;
+        int unzoned = 0;
+        for (int i = 0; i < data.blocks.Count; i++)
+        {
+            CityBlock block = data.blocks[i];
+            if (block == null || block.vertices == null || block.vertices.Count < 3 ||
+                Mathf.Abs(SignedArea(block.vertices)) < 1f || HasSelfIntersection(block.vertices)) invalidBlocks++;
+            else if (block.zoning == null) unzoned++;
+        }
+
+        int invalidLots = 0;
+        for (int i = 0; i < data.lots.Count; i++)
+        {
+            CityLot lot = data.lots[i];
+            if (lot == null || lot.vertices == null || lot.vertices.Count < 3 ||
+                Mathf.Abs(SignedArea(lot.vertices)) < 0.1f) invalidLots++;
+        }
+
+        if (isolated > 0) report.warnings.Add($"Qualità: {isolated} nodi isolati.");
+        if (broken > 0) report.warnings.Add($"Qualità: {broken} segmenti con endpoint non valido.");
+        if (tooShort > 0) report.warnings.Add($"Qualità: {tooShort} segmenti più corti di 0,5 m.");
+        if (invalidBlocks > 0) report.warnings.Add($"Qualità: {invalidBlocks} blocchi degeneri o auto-intersecanti.");
+        if (unzoned > 0) report.warnings.Add($"Qualità: {unzoned} blocchi senza zoning.");
+        if (invalidLots > 0) report.warnings.Add($"Qualità: {invalidLots} lotti degeneri.");
+    }
+
+    private static float SignedArea(IReadOnlyList<Vector3> polygon)
+    {
+        float area = 0f;
+        for (int i = 0; i < polygon.Count; i++)
+        {
+            Vector3 a = polygon[i];
+            Vector3 b = polygon[(i + 1) % polygon.Count];
+            area += a.x * b.z - b.x * a.z;
+        }
+        return area * 0.5f;
+    }
+
+    private static bool HasSelfIntersection(IReadOnlyList<Vector3> polygon)
+    {
+        for (int i = 0; i < polygon.Count; i++)
+        for (int j = i + 2; j < polygon.Count; j++)
+        {
+            if (i == 0 && j == polygon.Count - 1) continue;
+            Vector3 a = polygon[i];
+            Vector3 b = polygon[(i + 1) % polygon.Count];
+            Vector3 c = polygon[j];
+            Vector3 d = polygon[(j + 1) % polygon.Count];
+            float abC = Cross(a, b, c);
+            float abD = Cross(a, b, d);
+            float cdA = Cross(c, d, a);
+            float cdB = Cross(c, d, b);
+            if (abC * abD < -0.000001f && cdA * cdB < -0.000001f) return true;
+        }
+        return false;
+    }
+
+    private static float Cross(Vector3 a, Vector3 b, Vector3 point)
+    {
+        return (b.x - a.x) * (point.z - a.z) - (b.z - a.z) * (point.x - a.x);
     }
 }
 

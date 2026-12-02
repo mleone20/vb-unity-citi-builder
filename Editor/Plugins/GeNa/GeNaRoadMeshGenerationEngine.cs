@@ -51,6 +51,13 @@ public sealed class GeNaRoadMeshGenerationEngine :
         public readonly List<RoadPathBuildData> paths = new List<RoadPathBuildData>();
     }
 
+    private sealed class MixedJunctionArm
+    {
+        public RoadPathBuildData path;
+        public Vector3 direction;
+        public float width;
+    }
+
     private sealed class EffectiveRoadSettings
     {
         public UnityEngine.Object roadProfile;
@@ -168,6 +175,11 @@ public sealed class GeNaRoadMeshGenerationEngine :
                     "GeNaSpline.CreateSpline non ha restituito una spline valida.");
             }
 
+            // Costruzione deterministica: evita smoothing intermedi mentre la
+            // topologia è ancora incompleta e non piega i bracci dentro il nodo.
+            SetProperty(spline, "AutoSmooth", false);
+            SetProperty(spline, "SmoothIntersections", false);
+
             splineObject = spline.gameObject;
             Undo.RegisterCreatedObjectUndo(splineObject, "Create GeNa Road Spline");
             Undo.SetTransformParent(
@@ -204,6 +216,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 splineType, "AddCurve", null, null);
             MethodInfo smoothSpline = FindMethodWithRequiredPrefix(splineType, "Smooth");
             MethodInfo updateSpline = FindParameterlessMethod(splineType, "UpdateSpline");
+            MethodInfo refreshNodeCurves = FindParameterlessMethod(
+                splineType, "RefreshNodeToCurveDictionary");
             if (createNode == null || addCurve == null || updateSpline == null)
             {
                 throw new MissingMethodException(
@@ -260,6 +274,11 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 addCurve,
                 controlOverrides);
 
+            // GeNa classifica le intersezioni dalla relazione nodo -> curve.
+            // Ricostruirla esplicitamente evita che una rete creata interamente
+            // via API venga processata con la cache dell'editor ancora vuota.
+            refreshNodeCurves?.Invoke(spline, null);
+
             if (effective.smoothSpline)
             {
                 if (smoothSpline == null)
@@ -276,6 +295,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             // Global smoothing makes chains continuous, but City Builder's
             // explicit cubic Bezier handles are authoritative for curved roads.
             ApplyCurveControlOverrides(controlOverrides);
+            refreshNodeCurves?.Invoke(spline, null);
             if (effective.levelIntersectionTangents)
             {
                 MethodInfo levelIntersections = FindParameterlessMethod(
@@ -452,6 +472,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 }
             }
 
+            int mixedJunctionCount = BuildMixedProfileJunctionSurfaces(
+                request, validPaths, settings, outputRoot.transform, result);
             int meshCount = CountGeneratedMeshes(outputRoot);
             if (meshCount == 0)
             {
@@ -459,8 +481,9 @@ public sealed class GeNaRoadMeshGenerationEngine :
                     "Le spline dei profili sono state create ma non contengono mesh valide.");
             }
 
+            // I raccordi sono dettagli di mesh, non nuove strade logiche.
+            result.roadsGenerated = CollectValidPaths(request.paths).Count;
             result.junctionsGenerated = CountJunctions(request);
-            AddMixedProfileJunctionWarning(request, result);
             ClearExistingOutput(request, outputRoot);
             outputRoot.name = OutputName;
             result.outputRoot = outputRoot;
@@ -468,6 +491,12 @@ public sealed class GeNaRoadMeshGenerationEngine :
             result.messages.Insert(0,
                 groups.Count + " tipi di strada generati in spline GeNa separate (" +
                 meshCount + " mesh).");
+            if (mixedJunctionCount > 0)
+            {
+                result.messages.Add(
+                    mixedJunctionCount +
+                    " incroci tra profili diversi coperti con una superficie di giunzione senza interrompere le spline.");
+            }
             if (request.sourceManager != null)
             {
                 EditorUtility.SetDirty(request.sourceManager);
@@ -697,42 +726,291 @@ public sealed class GeNaRoadMeshGenerationEngine :
         };
     }
 
-    private static void AddMixedProfileJunctionWarning(
+    private static int BuildMixedProfileJunctionSurfaces(
         RoadNetworkBuildRequest request,
+        IReadOnlyList<RoadPathBuildData> paths,
+        GeNaRoadMeshSettings settings,
+        Transform parent,
         RoadMeshBuildResult result)
     {
-        if (request.junctions == null || request.paths == null)
+        if (request == null || request.junctions == null || paths == null || parent == null)
         {
-            return;
+            return 0;
         }
-        int mixedCount = 0;
-        for (int i = 0; i < request.junctions.Count; i++)
+
+        var pathsById = new Dictionary<int, RoadPathBuildData>();
+        for (int i = 0; i < paths.Count; i++)
         {
-            RoadJunctionBuildData junction = request.junctions[i];
-            var profiles = new List<RoadProfile>();
-            for (int p = 0; p < request.paths.Count; p++)
+            if (paths[i] != null) pathsById[paths[i].segmentId] = paths[i];
+        }
+
+        GameObject patchRoot = null;
+        int generated = 0;
+        for (int junctionIndex = 0; junctionIndex < request.junctions.Count; junctionIndex++)
+        {
+            RoadJunctionBuildData junction = request.junctions[junctionIndex];
+            if (junction == null || junction.connectedSegmentIds == null ||
+                junction.connectedSegmentIds.Count < 3 ||
+                junction.IsRoundabout(junction.connectedSegmentIds.Count))
             {
-                RoadPathBuildData path = request.paths[p];
-                if (path.startNodeId != junction.nodeId && path.endNodeId != junction.nodeId)
+                continue;
+            }
+
+            var arms = new List<MixedJunctionArm>();
+            var profiles = new List<RoadProfile>();
+            RoadPathBuildData dominant = null;
+            for (int i = 0; i < junction.connectedSegmentIds.Count; i++)
+            {
+                if (!pathsById.TryGetValue(junction.connectedSegmentIds[i], out RoadPathBuildData path) ||
+                    !TryGetJunctionDirection(path, junction.nodeId, out Vector3 direction))
                 {
                     continue;
                 }
-                if (!profiles.Any(item => ReferenceEquals(item, path.profile)))
+
+                GeNaRoadProfileMapping mapping = FindProfileMapping(settings, path.profile);
+                EffectiveRoadSettings effective = ResolveRoadSettings(
+                    settings, mapping, new[] { path });
+                arms.Add(new MixedJunctionArm
+                {
+                    path = path,
+                    direction = direction,
+                    width = Mathf.Max(0.5f, effective.width)
+                });
+                if (!profiles.Any(profile => ReferenceEquals(profile, path.profile)))
                 {
                     profiles.Add(path.profile);
                 }
+                if (dominant == null || IsHigherPriority(path, dominant))
+                {
+                    dominant = path;
+                }
             }
-            if (profiles.Count > 1)
+
+            if (arms.Count < 3 || profiles.Count < 2 || dominant == null)
             {
-                mixedCount++;
+                continue;
+            }
+
+            GeNaRoadProfileMapping dominantMapping = FindProfileMapping(settings, dominant.profile);
+            EffectiveRoadSettings dominantSettings = ResolveRoadSettings(
+                settings, dominantMapping, new[] { dominant });
+            Material material = GetGeNaIntersectionMaterial(dominantSettings.roadProfile) ??
+                                dominant.material;
+            if (material == null)
+            {
+                result.messages.Add(
+                    "Incrocio misto al nodo " + junction.nodeId +
+                    " non coperto: il profilo dominante non fornisce un materiale d'intersezione.");
+                continue;
+            }
+
+            if (patchRoot == null)
+            {
+                patchRoot = new GameObject("Mixed Profile Junctions");
+                Undo.RegisterCreatedObjectUndo(patchRoot, "Generate Mixed Road Junctions");
+                patchRoot.transform.SetParent(parent, false);
+            }
+            if (BuildMixedJunctionSurface(
+                junction, arms, dominantSettings, material,
+                patchRoot.transform, junctionIndex))
+            {
+                generated++;
             }
         }
-        if (mixedCount > 0)
+
+        if (patchRoot != null && patchRoot.transform.childCount == 0)
         {
-            result.messages.Add(
-                mixedCount + " giunzioni collegano tipi diversi: GeNa le genera come estremità " +
-                "sovrapposte perché il profilo è una proprietà della spline.");
+            Undo.DestroyObjectImmediate(patchRoot);
         }
+        return generated;
+    }
+
+    private static bool TryGetJunctionDirection(
+        RoadPathBuildData path,
+        int nodeId,
+        out Vector3 direction)
+    {
+        direction = Vector3.zero;
+        if (path == null || path.points == null || path.points.Count < 2)
+        {
+            return false;
+        }
+        if (path.startNodeId == nodeId)
+        {
+            direction = path.points[1] - path.points[0];
+        }
+        else if (path.endNodeId == nodeId)
+        {
+            int last = path.points.Count - 1;
+            direction = path.points[last - 1] - path.points[last];
+        }
+        else
+        {
+            return false;
+        }
+        direction.y = 0f;
+        if (direction.sqrMagnitude <= MinimumPointDistance * MinimumPointDistance)
+        {
+            return false;
+        }
+        direction.Normalize();
+        return true;
+    }
+
+    private static bool BuildMixedJunctionSurface(
+        RoadJunctionBuildData junction,
+        IReadOnlyList<MixedJunctionArm> arms,
+        EffectiveRoadSettings dominantSettings,
+        Material material,
+        Transform parent,
+        int index)
+    {
+        float extension = 0.25f;
+        for (int i = 0; i < arms.Count; i++)
+        {
+            extension = Mathf.Max(
+                extension,
+                Mathf.Max(arms[i].width * 0.8f, arms[i].path.intersectionClearance));
+        }
+        extension *= Mathf.Clamp(dominantSettings.intersectionSize, 0.8f, 1.2f);
+
+        var corners = new List<Vector3>(arms.Count * 2);
+        for (int i = 0; i < arms.Count; i++)
+        {
+            MixedJunctionArm arm = arms[i];
+            Vector3 normal = Vector3.Cross(Vector3.up, arm.direction).normalized;
+            Vector3 end = junction.position + arm.direction * extension;
+            float halfWidth = arm.width * 0.5f;
+            corners.Add(end - normal * halfWidth);
+            corners.Add(end + normal * halfWidth);
+        }
+
+        List<Vector3> hull = ConvexHullXZ(corners);
+        if (hull.Count < 3)
+        {
+            return false;
+        }
+
+        const float surfaceOffset = 0.035f;
+        var vertices = new Vector3[hull.Count + 1];
+        var uvs = new Vector2[vertices.Length];
+        var triangles = new int[hull.Count * 3];
+        vertices[0] = junction.position + Vector3.up * surfaceOffset;
+        uvs[0] = new Vector2(0.5f, 0.5f);
+        for (int i = 0; i < hull.Count; i++)
+        {
+            vertices[i + 1] = hull[i] + Vector3.up * surfaceOffset;
+            Vector3 local = hull[i] - junction.position;
+            uvs[i + 1] = new Vector2(
+                0.5f + local.x / (extension * 2f),
+                0.5f + local.z / (extension * 2f));
+            int next = (i + 1) % hull.Count;
+            triangles[i * 3] = 0;
+            triangles[i * 3 + 1] = next + 1;
+            triangles[i * 3 + 2] = i + 1;
+        }
+
+        var mesh = new Mesh
+        {
+            name = "GeNaMixedJunction_" + junction.nodeId,
+            vertices = vertices,
+            triangles = triangles,
+            uv = uvs
+        };
+        mesh.RecalculateNormals();
+        mesh.RecalculateTangents();
+        mesh.RecalculateBounds();
+
+        GameObject surface = new GameObject("Mixed Junction " + junction.nodeId);
+        surface.transform.SetParent(parent, true);
+        surface.AddComponent<MeshFilter>().sharedMesh = mesh;
+        MeshRenderer renderer = surface.AddComponent<MeshRenderer>();
+        renderer.sharedMaterial = material;
+        renderer.shadowCastingMode = dominantSettings.castShadows
+            ? UnityEngine.Rendering.ShadowCastingMode.On
+            : UnityEngine.Rendering.ShadowCastingMode.Off;
+        renderer.receiveShadows = dominantSettings.receiveShadows;
+        // La superficie copre soltanto la cucitura visiva. I collider delle
+        // strade GeNa sottostanti restano continui e non vanno duplicati.
+        Undo.RegisterCreatedObjectUndo(surface, "Generate Mixed Road Junction");
+        return true;
+    }
+
+    private static Material GetGeNaIntersectionMaterial(UnityEngine.Object geNaProfile)
+    {
+        if (geNaProfile == null)
+        {
+            return null;
+        }
+        MethodInfo apply = FindMethodWithRequiredPrefix(
+            geNaProfile.GetType(), "ApplyIntersectionProfile");
+        if (apply == null)
+        {
+            return null;
+        }
+        try
+        {
+            return InvokeWithOptionalArguments(apply, geNaProfile) as Material;
+        }
+        catch (Exception exception)
+        {
+            Debug.LogWarning(
+                "[GeNa Roads] Materiale intersezione non disponibile: " +
+                Unwrap(exception).Message);
+            return null;
+        }
+    }
+
+    private static bool IsHigherPriority(
+        RoadPathBuildData candidate,
+        RoadPathBuildData current)
+    {
+        RoadHierarchyLevel candidateLevel = candidate.profile != null
+            ? candidate.profile.hierarchyLevel
+            : RoadHierarchyLevel.LocalStreet;
+        RoadHierarchyLevel currentLevel = current.profile != null
+            ? current.profile.hierarchyLevel
+            : RoadHierarchyLevel.LocalStreet;
+        return candidateLevel > currentLevel ||
+               (candidateLevel == currentLevel && candidate.width > current.width);
+    }
+
+
+    private static List<Vector3> ConvexHullXZ(List<Vector3> points)
+    {
+        points.Sort((left, right) =>
+        {
+            int x = left.x.CompareTo(right.x);
+            return x != 0 ? x : left.z.CompareTo(right.z);
+        });
+        var hull = new List<Vector3>();
+        for (int i = 0; i < points.Count; i++)
+        {
+            while (hull.Count >= 2 &&
+                   HullCross(hull[hull.Count - 2], hull[hull.Count - 1], points[i]) <= 0f)
+            {
+                hull.RemoveAt(hull.Count - 1);
+            }
+            hull.Add(points[i]);
+        }
+        int lowerCount = hull.Count;
+        for (int i = points.Count - 2; i >= 0; i--)
+        {
+            while (hull.Count > lowerCount &&
+                   HullCross(hull[hull.Count - 2], hull[hull.Count - 1], points[i]) <= 0f)
+            {
+                hull.RemoveAt(hull.Count - 1);
+            }
+            hull.Add(points[i]);
+        }
+        if (hull.Count > 1) hull.RemoveAt(hull.Count - 1);
+        return hull;
+    }
+
+    private static float HullCross(Vector3 a, Vector3 b, Vector3 c)
+    {
+        return (b.x - a.x) * (c.z - a.z) -
+               (b.z - a.z) * (c.x - a.x);
     }
 
     public void DrawSettings(CityManager manager)
@@ -904,7 +1182,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
         }
         EditorGUILayout.HelpBox(
             "GeNa supporta un profilo per spline: l'adapter crea automaticamente una spline per ogni " +
-            "tipo City Builder. Le giunzioni tra tipi differenti possono richiedere una rifinitura GeNa.",
+            "tipo City Builder. Agli incroci misti sovrappone una superficie compatta usando il profilo " +
+            "stradale gerarchicamente dominante, senza interrompere le spline.",
             MessageType.Info);
 
         List<Component> generatedSplines = FindGeneratedSplines(manager);

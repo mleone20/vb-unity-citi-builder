@@ -8,10 +8,11 @@ Compatibile con **Unity 6000.4.0f1** e **HDRP**.
 
 ## Funzionalità principali
 
-- **Rete stradale procedurale** — griglie americane, strade radiali, curve di Bézier
-- **Rilevamento automatico degli isolati** — algoritmo left-hand rule sul grafo stradale
-- **Zonizzazione** — anelli concentrici configurabili (Centro, Commerciale, Residenziale, Suburbano, Rurale)
-- **Generazione lotti** — frontage-based o sparse con rispetto delle dimensioni impronta degli edifici
+- **Rete stradale procedurale** — trama americana ruotabile, densità adattiva, super-isolati, radiali e curve di Bézier
+- **Planarizzazione spaziale** — incroci, T-junction e curve con gestione separata dei sovrappassi
+- **Rilevamento automatico degli isolati** — half-edge orientati, componenti disconnesse e bordi curvi campionati
+- **Zonizzazione** — fasce configurabili perturbate dal tessuto urbano e dalla vicinanza alle arterie
+- **Generazione lotti** — frontage, grid-fill o sparse con verifica dell'impronta reale e fallback tra prefab
 - **Spawn edifici** — selezione pesata/deterministica di prefab, appiattimento terreno opzionale
 - **Mesh stradali** — generazione di mesh Unity da segmenti (quad-strip + giunzioni)
 - **Sistema plugin** — 7 categorie di plugin con interfacce swappable
@@ -80,6 +81,12 @@ La pipeline è orchestrata da `CityGenerationPipelineHost` e si articola in 6 pa
 
 Ogni passo è indipendente e può essere sostituito con un'implementazione custom.
 
+La pipeline predefinita non contiene un percorso “Legacy”: planarizza la rete tramite indice
+spaziale, ricostruisce le facce con half-edge orientati e valida in modo aggregato il risultato.
+I parametri `centerStreetSpacingScale`, `edgeStreetSpacingScale` e `localStreetContinuity`
+controllano rispettivamente densità centrale, rarefazione periferica e continuità delle vie locali.
+Per applicare le modifiche algoritmiche a una città già salvata è necessario rigenerarla.
+
 ---
 
 ## Configurazione
@@ -105,7 +112,7 @@ Asset (`Assets/RoadProfiles/`) che definisce una categoria stradale:
 
 Le configurazioni incluse sono:
 
-- `AmericanCityConfig`, per griglia, highway radiali e zoning ad anelli;
+- `AmericanCityConfig`, per rete gerarchica a densità adattiva, highway radiali e zoning multicriterio;
 - `RandomScatterCityConfig`, per città distribuite tramite scattering.
 
 Un nuovo tipo di città può derivare da `CityConfig`, sovrascrivere proprietà comuni come

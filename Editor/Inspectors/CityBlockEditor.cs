@@ -115,7 +115,7 @@ public class CityBlockEditor
                 ? block.layoutProfileOverride
                 : block.zoning != null ? block.zoning.blockLayoutProfile : null;
             EditorGUILayout.LabelField(
-                "Layout: " + (effectiveLayout != null ? effectiveLayout.name : "Legacy"),
+                "Layout: " + (effectiveLayout != null ? effectiveLayout.name : "Frontage predefinito"),
                 EditorStyles.miniLabel);
             
             EditorGUILayout.BeginHorizontal();

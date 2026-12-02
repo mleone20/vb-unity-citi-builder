@@ -33,6 +33,9 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
         CityGenerationProgress.Report(0.08f, "Creazione del centro città...");
         GenerateRoadNetworkGrid(context.manager, config, ref report);
+        int removedOrphans = RemoveOrphanNodes(cityData);
+        if (removedOrphans > 0) context.manager.InvalidateBulkNodeSpatialIndex();
+        report.nodesCreated = Mathf.Max(0, report.nodesCreated - removedOrphans);
 
         EditorUtility.SetDirty(cityData);
         SceneView.RepaintAll();
@@ -41,6 +44,13 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
     private static CityNode GetOrCreateNode(CityManager manager, Vector3 position, float mergeThreshold, ref CityGenerationReport report)
     {
+        CityData data = manager != null ? manager.GetCityData() : null;
+        if (data != null && data.alignNodesToTerrain && Terrain.activeTerrain != null)
+        {
+            Terrain terrain = Terrain.activeTerrain;
+            Vector3 terrainPosition = terrain.transform.position;
+            position.y = terrain.SampleHeight(position) + terrainPosition.y + data.nodeTerrainYOffset;
+        }
         CityNode existing = manager.FindNearestNode(position, mergeThreshold);
         if (existing != null)
         {
@@ -71,7 +81,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
     {
         Vector3 p0 = config.centerWorldPosition;
         float capRadius = config.maxGenerationRadius;
-        float merge = Mathf.Max(0.1f, config.mergeThreshold);
+        float merge = Mathf.Max(0.1f, Mathf.Max(config.mergeThreshold, config.snapRadius));
 
         CityNode centerNode = GetOrCreateNode(manager, p0, merge, ref report);
         if (centerNode == null)
@@ -105,7 +115,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
         for (int i = 0; i < hwCount; i++)
         {
-            float angleDeg = i * (180f / hwCount);
+            float angleDeg = config.gridRotationDegrees + i * (180f / hwCount);
             float rad = angleDeg * Mathf.Deg2Rad;
             Vector3 dirA = new Vector3(Mathf.Sin(rad), 0f, Mathf.Cos(rad)).normalized;
 
@@ -151,8 +161,9 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         {
             for (int iz = -halfSteps; iz <= halfSteps; iz++)
             {
-                float x = p0.x + ix * spacing;
-                float z = p0.z + iz * spacing;
+                Vector3 world = ToWorldGrid(config, p0, ix * spacing, iz * spacing);
+                float x = world.x;
+                float z = world.z;
 
                 if ((x - p0.x) * (x - p0.x) + (z - p0.z) * (z - p0.z) > capRadius * capRadius)
                 {
@@ -235,17 +246,25 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         {
             for (int cz = -halfMajorSteps; cz < halfMajorSteps; cz++)
             {
-                float ccx = p0.x + (cx + 0.5f) * majorSpacing;
-                float ccz = p0.z + (cz + 0.5f) * majorSpacing;
+                Vector3 cellCenter = ToWorldGrid(
+                    config, p0, (cx + 0.5f) * majorSpacing, (cz + 0.5f) * majorSpacing);
+                float ccx = cellCenter.x;
+                float ccz = cellCenter.z;
                 if ((ccx - p0.x) * (ccx - p0.x) + (ccz - p0.z) * (ccz - p0.z) > localCap * localCap)
                 {
                     continue;
                 }
 
-                float xMin = p0.x + cx * majorSpacing;
-                float zMin = p0.z + cz * majorSpacing;
-                int stepsX = Mathf.Max(2, Mathf.RoundToInt(majorSpacing / localSpacing));
-                int stepsZ = Mathf.Max(2, Mathf.RoundToInt(majorSpacing / localSpacing));
+                float radial01 = Mathf.Clamp01(
+                    Mathf.Sqrt((ccx - p0.x) * (ccx - p0.x) + (ccz - p0.z) * (ccz - p0.z)) /
+                    Mathf.Max(1f, localCap));
+                float densityScale = Mathf.Lerp(
+                    config.centerStreetSpacingScale,
+                    config.edgeStreetSpacingScale,
+                    Mathf.SmoothStep(0f, 1f, radial01));
+                float adaptiveSpacing = localSpacing * densityScale;
+                int stepsX = Mathf.Max(2, Mathf.RoundToInt(majorSpacing / adaptiveSpacing));
+                int stepsZ = Mathf.Max(2, Mathf.RoundToInt(majorSpacing / adaptiveSpacing));
                 if (stepsX < 2 && stepsZ < 2)
                 {
                     continue;
@@ -260,7 +279,11 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                 {
                     for (int lz = 0; lz <= stepsZ; lz++)
                     {
-                        CityNode node = GetOrCreateNode(manager, new Vector3(xMin + xPos[lx], p0.y, zMin + zPos[lz]), merge, ref report);
+                        Vector3 world = ToWorldGrid(
+                            config, p0,
+                            cx * majorSpacing + xPos[lx],
+                            cz * majorSpacing + zPos[lz]);
+                        CityNode node = GetOrCreateNode(manager, world, merge, ref report);
                         if (node != null)
                         {
                             localNodes[(lx, lz)] = node;
@@ -270,6 +293,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
                 for (int lz = 1; lz < stepsZ; lz++)
                 {
+                    if (!KeepLocalStreet(config, cx, cz, lz, true)) continue;
                     for (int lx = 0; lx < stepsX; lx++)
                     {
                         if (!localNodes.TryGetValue((lx, lz), out CityNode a) || !localNodes.TryGetValue((lx + 1, lz), out CityNode b) || a.id == b.id)
@@ -288,6 +312,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
                 for (int lx = 1; lx < stepsX; lx++)
                 {
+                    if (!KeepLocalStreet(config, cx, cz, lx, false)) continue;
                     for (int lz = 0; lz < stepsZ; lz++)
                     {
                         if (!localNodes.TryGetValue((lx, lz), out CityNode a) || !localNodes.TryGetValue((lx, lz + 1), out CityNode b) || a.id == b.id)
@@ -304,17 +329,21 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                     }
                 }
 
-                if (config.alleyEnabled && config.alleyProfile != null)
+                if (config.alleyEnabled && config.alleyProfile != null && config.alleyMaxRadius > 0f &&
+                    Mathf.Sqrt((ccx - p0.x) * (ccx - p0.x) + (ccz - p0.z) * (ccz - p0.z)) <= config.alleyMaxRadius)
                 {
                     float alleyFrac = Mathf.Clamp(config.alleyPositionFraction, 0.3f, 0.7f);
                     for (int lz = 0; lz < stepsZ; lz++)
                     {
-                        float alleyZ = zMin + zPos[lz] + (zPos[lz + 1] - zPos[lz]) * alleyFrac;
+                        float alleyZ = zPos[lz] + (zPos[lz + 1] - zPos[lz]) * alleyFrac;
                         CityNode prevAlley = null;
 
                         for (int lx = 0; lx <= stepsX; lx++)
                         {
-                            Vector3 pos = new Vector3(xMin + xPos[lx], p0.y, alleyZ);
+                            Vector3 pos = ToWorldGrid(
+                                config, p0,
+                                cx * majorSpacing + xPos[lx],
+                                cz * majorSpacing + alleyZ);
                             CityNode node = GetOrCreateNode(manager, pos, merge, ref report);
                             if (node == null)
                             {
@@ -337,6 +366,57 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                 }
             }
         }
+    }
+
+    private static Vector3 ToWorldGrid(
+        AmericanCityConfig config,
+        Vector3 origin,
+        float localX,
+        float localZ)
+    {
+        float radians = config.gridRotationDegrees * Mathf.Deg2Rad;
+        float cosine = Mathf.Cos(radians);
+        float sine = Mathf.Sin(radians);
+        return new Vector3(
+            origin.x + localX * cosine - localZ * sine,
+            origin.y,
+            origin.z + localX * sine + localZ * cosine);
+    }
+
+    private static bool KeepLocalStreet(
+        AmericanCityConfig config,
+        int cellX,
+        int cellZ,
+        int lineIndex,
+        bool horizontal)
+    {
+        if (config.localStreetContinuity >= 0.999f) return true;
+        unchecked
+        {
+            uint hash = 2166136261u;
+            hash = (hash ^ (uint)config.randomSeed) * 16777619u;
+            hash = (hash ^ (uint)cellX) * 16777619u;
+            hash = (hash ^ (uint)cellZ) * 16777619u;
+            hash = (hash ^ (uint)lineIndex) * 16777619u;
+            hash = (hash ^ (horizontal ? 1u : 0u)) * 16777619u;
+            float value = (hash & 0x00FFFFFFu) / 16777216f;
+            return value <= config.localStreetContinuity;
+        }
+    }
+
+    private static int RemoveOrphanNodes(CityData data)
+    {
+        int removed = 0;
+        for (int i = data.nodes.Count - 1; i >= 0; i--)
+        {
+            CityNode node = data.nodes[i];
+            if (node != null && (node.connectedSegmentIDs == null || node.connectedSegmentIDs.Count == 0))
+            {
+                data.nodes.RemoveAt(i);
+                removed++;
+            }
+        }
+        return removed;
     }
 }
 

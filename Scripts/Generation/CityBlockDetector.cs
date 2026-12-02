@@ -1,409 +1,254 @@
 using UnityEngine;
 using System.Collections.Generic;
-using System.Linq;
 using BSCCityBuilder.Core;
 
 namespace BSCCityBuilder.Generation
 {
-/// <summary>
-/// Algoritmo per rilevare blocchi (cicli) da un grafo stradale.
-/// Processa nodi e segmenti per trovare poligoni chiusi.
-/// </summary>
+/// <summary>Estrae le facce interne dal grafo planare tramite half-edge orientati.</summary>
 public static class CityBlockDetector
 {
-    /// <summary>
-    /// Rileva tutti i blocchi (cicli elementari) dal grafo stradale.
-    /// Restituisce lista di poligoni rappresentati come liste di Vector3.
-    /// </summary>
-    public static List<List<Vector3>> DetectBlocks(CityData cityData)
+    private const float MinimumFaceArea = 1f;
+
+    public static List<List<Vector3>> DetectBlocks(CityData data)
     {
-        if (cityData == null || cityData.nodes.Count < 3)
-        {
-            return new List<List<Vector3>>();
-        }
+        var result = new List<List<Vector3>>();
+        if (data == null || data.nodes == null || data.nodes.Count < 3) return result;
 
-        Dictionary<int, List<int>> adjacency = BuildAdjacency(cityData);
-        if (adjacency.Count == 0)
-        {
-            return new List<List<Vector3>>();
-        }
+        Dictionary<int, CityNode> nodes = BuildNodeLookup(data);
+        Dictionary<ulong, CitySegment> segments = BuildSegmentLookup(data, nodes);
+        Dictionary<int, List<int>> adjacency = BuildAdjacency(segments);
+        SortNeighbors(adjacency, nodes, segments);
 
-        SortNeighborsCounterClockwise(adjacency, cityData);
-
-        HashSet<string> visitedDirectedEdges = new HashSet<string>();
-        HashSet<string> uniqueFaceSignatures = new HashSet<string>();
-        List<List<int>> detectedFaces = new List<List<int>>();
-
+        var visited = new HashSet<ulong>();
+        int safetyLimit = Mathf.Max(16, segments.Count * 2 + 1);
         foreach (KeyValuePair<int, List<int>> pair in adjacency)
         {
-            int from = pair.Key;
-            foreach (int to in pair.Value)
+            for (int i = 0; i < pair.Value.Count; i++)
             {
-                string edgeKey = DirectedEdgeKey(from, to);
-                if (visitedDirectedEdges.Contains(edgeKey))
-                {
-                    continue;
-                }
+                int from = pair.Key;
+                int to = pair.Value[i];
+                if (visited.Contains(DirectedKey(from, to))) continue;
+                List<int> face = TraceFace(from, to, adjacency, visited, safetyLimit);
+                if (face == null || face.Count < 3 || SignedArea(face, nodes) <= MinimumFaceArea) continue;
 
-                List<int> face = TraceFace(from, to, adjacency, visitedDirectedEdges);
-                if (face == null || face.Count < 3)
-                {
-                    continue;
-                }
-
-                float signedArea = CalculateSignedArea(face, cityData);
-                if (Mathf.Abs(signedArea) < 1.0f)
-                {
-                    continue;
-                }
-
-                string signature = CanonicalCycleSignature(face);
-                if (uniqueFaceSignatures.Add(signature))
-                {
-                    detectedFaces.Add(face);
-                }
+                List<Vector3> boundary = BuildBoundary(face, data, nodes, segments);
+                if (boundary.Count >= 3 && Mathf.Abs(SignedArea(boundary)) > MinimumFaceArea)
+                    result.Add(boundary);
             }
         }
-
-        if (detectedFaces.Count == 0)
-        {
-            return new List<List<Vector3>>();
-        }
-
-        // Esclude la faccia esterna solo quando esistono piu' facce candidate.
-        // Con un ciclo semplice (es. 4 nodi, 4 segmenti) l'unica faccia rilevata
-        // rappresenta il blocco e non deve essere scartata.
-        int outerFaceIndex = -1;
-        if (detectedFaces.Count > 1)
-        {
-            float maxArea = 0f;
-            for (int i = 0; i < detectedFaces.Count; i++)
-            {
-                float area = Mathf.Abs(CalculateSignedArea(detectedFaces[i], cityData));
-                if (area > maxArea)
-                {
-                    maxArea = area;
-                    outerFaceIndex = i;
-                }
-            }
-        }
-
-        List<List<Vector3>> result = new List<List<Vector3>>();
-        for (int i = 0; i < detectedFaces.Count; i++)
-        {
-            if (i == outerFaceIndex)
-            {
-                continue;
-            }
-
-            List<Vector3> polygon = BuildBoundaryForNodeCycle(detectedFaces[i], cityData);
-            if (polygon.Count < 3)
-            {
-                continue;
-            }
-
-            // Evita riuso area: se il centro cade in un blocco già accettato, scarta.
-            Vector3 centroid = ComputeCentroid(polygon);
-            bool overlapsAcceptedArea = result.Any(existing => IsPointInPolygonXZ(centroid, existing));
-            if (!overlapsAcceptedArea)
-            {
-                result.Add(polygon);
-            }
-        }
-
         return result;
     }
 
-    private static Dictionary<int, List<int>> BuildAdjacency(CityData cityData)
+    private static Dictionary<int, CityNode> BuildNodeLookup(CityData data)
     {
-        Dictionary<int, List<int>> adjacency = new Dictionary<int, List<int>>();
-        foreach (CitySegment segment in cityData.segments)
+        var lookup = new Dictionary<int, CityNode>(data.nodes.Count);
+        for (int i = 0; i < data.nodes.Count; i++)
+            if (data.nodes[i] != null) lookup[data.nodes[i].id] = data.nodes[i];
+        return lookup;
+    }
+
+    private static Dictionary<ulong, CitySegment> BuildSegmentLookup(
+        CityData data, IReadOnlyDictionary<int, CityNode> nodes)
+    {
+        var lookup = new Dictionary<ulong, CitySegment>(data.segments.Count);
+        for (int i = 0; i < data.segments.Count; i++)
         {
-            if (segment == null)
-            {
-                continue;
-            }
-
-            CityNode nodeA = cityData.GetNode(segment.nodeA_ID);
-            CityNode nodeB = cityData.GetNode(segment.nodeB_ID);
-            if (nodeA == null || nodeB == null || nodeA.id == nodeB.id)
-            {
-                continue;
-            }
-
-            if (!adjacency.ContainsKey(nodeA.id)) adjacency[nodeA.id] = new List<int>();
-            if (!adjacency.ContainsKey(nodeB.id)) adjacency[nodeB.id] = new List<int>();
-
-            if (!adjacency[nodeA.id].Contains(nodeB.id)) adjacency[nodeA.id].Add(nodeB.id);
-            if (!adjacency[nodeB.id].Contains(nodeA.id)) adjacency[nodeB.id].Add(nodeA.id);
+            CitySegment segment = data.segments[i];
+            if (segment == null || segment.nodeA_ID == segment.nodeB_ID ||
+                !nodes.ContainsKey(segment.nodeA_ID) || !nodes.ContainsKey(segment.nodeB_ID)) continue;
+            lookup[UndirectedKey(segment.nodeA_ID, segment.nodeB_ID)] = segment;
         }
+        return lookup;
+    }
 
+    private static Dictionary<int, List<int>> BuildAdjacency(
+        IReadOnlyDictionary<ulong, CitySegment> segments)
+    {
+        var adjacency = new Dictionary<int, List<int>>();
+        foreach (CitySegment segment in segments.Values)
+        {
+            AddNeighbor(adjacency, segment.nodeA_ID, segment.nodeB_ID);
+            AddNeighbor(adjacency, segment.nodeB_ID, segment.nodeA_ID);
+        }
         return adjacency;
     }
 
-    private static void SortNeighborsCounterClockwise(Dictionary<int, List<int>> adjacency, CityData cityData)
+    private static void AddNeighbor(Dictionary<int, List<int>> adjacency, int from, int to)
+    {
+        List<int> neighbors;
+        if (!adjacency.TryGetValue(from, out neighbors))
+        {
+            neighbors = new List<int>();
+            adjacency[from] = neighbors;
+        }
+        if (!neighbors.Contains(to)) neighbors.Add(to);
+    }
+
+    private static void SortNeighbors(
+        Dictionary<int, List<int>> adjacency,
+        IReadOnlyDictionary<int, CityNode> nodes,
+        IReadOnlyDictionary<ulong, CitySegment> segments)
     {
         foreach (KeyValuePair<int, List<int>> pair in adjacency)
         {
-            int nodeId = pair.Key;
-            CityNode node = cityData.GetNode(nodeId);
-            if (node == null)
-            {
-                continue;
-            }
-
+            int originID = pair.Key;
+            CityNode origin = nodes[originID];
             pair.Value.Sort((a, b) =>
             {
-                CityNode nodeA = cityData.GetNode(a);
-                CityNode nodeB = cityData.GetNode(b);
-                if (nodeA == null || nodeB == null) return 0;
-
-                Vector3 dirA = nodeA.position - node.position;
-                Vector3 dirB = nodeB.position - node.position;
-                float angA = Mathf.Atan2(dirA.z, dirA.x);
-                float angB = Mathf.Atan2(dirB.z, dirB.x);
-                return angA.CompareTo(angB);
+                Vector3 da = OutgoingDirection(originID, a, origin, nodes, segments);
+                Vector3 db = OutgoingDirection(originID, b, origin, nodes, segments);
+                return Mathf.Atan2(da.z, da.x).CompareTo(Mathf.Atan2(db.z, db.x));
             });
         }
     }
 
-    private static List<int> TraceFace(
-        int startFrom,
-        int startTo,
-        Dictionary<int, List<int>> adjacency,
-        HashSet<string> visitedDirectedEdges)
+    private static Vector3 OutgoingDirection(
+        int originID, int neighborID, CityNode origin,
+        IReadOnlyDictionary<int, CityNode> nodes,
+        IReadOnlyDictionary<ulong, CitySegment> segments)
     {
-        List<int> face = new List<int>();
-        int currentFrom = startFrom;
-        int currentTo = startTo;
-        int safety = 0;
-
-        while (safety++ < 1024)
+        CitySegment segment;
+        if (segments.TryGetValue(UndirectedKey(originID, neighborID), out segment) && segment.IsCurved())
         {
-            string key = DirectedEdgeKey(currentFrom, currentTo);
-            if (!visitedDirectedEdges.Add(key))
-            {
-                if (currentFrom == startFrom && currentTo == startTo)
-                {
-                    break;
-                }
-                return null;
-            }
-
-            face.Add(currentFrom);
-
-            if (!adjacency.TryGetValue(currentTo, out List<int> neighbors) || neighbors.Count < 2)
-            {
-                return null;
-            }
-
-            int incomingIndex = neighbors.IndexOf(currentFrom);
-            if (incomingIndex < 0)
-            {
-                return null;
-            }
-
-            // Regola "mano sinistra": scegli il vicino precedente nell'ordine CCW.
-            int nextIndex = (incomingIndex - 1 + neighbors.Count) % neighbors.Count;
-            int nextTo = neighbors[nextIndex];
-
-            currentFrom = currentTo;
-            currentTo = nextTo;
-
-            if (currentFrom == startFrom && currentTo == startTo)
-            {
-                break;
-            }
+            Vector3 control = segment.nodeA_ID == originID ? segment.controlPointA : segment.controlPointB;
+            Vector3 tangent = control - origin.position;
+            tangent.y = 0f;
+            if (tangent.sqrMagnitude > 0.0001f) return tangent;
         }
+        Vector3 chord = nodes[neighborID].position - origin.position;
+        chord.y = 0f;
+        return chord;
+    }
 
-        if (safety >= 1024 || face.Count < 3)
+    private static List<int> TraceFace(
+        int startFrom, int startTo,
+        IReadOnlyDictionary<int, List<int>> adjacency,
+        HashSet<ulong> visited, int safetyLimit)
+    {
+        var face = new List<int>();
+        int from = startFrom;
+        int to = startTo;
+        for (int step = 0; step < safetyLimit; step++)
         {
-            return null;
+            if (!visited.Add(DirectedKey(from, to))) return null;
+            face.Add(from);
+            List<int> neighbors;
+            if (!adjacency.TryGetValue(to, out neighbors) || neighbors.Count < 2) return null;
+            int incoming = neighbors.IndexOf(from);
+            if (incoming < 0) return null;
+            int next = neighbors[(incoming - 1 + neighbors.Count) % neighbors.Count];
+            from = to;
+            to = next;
+            if (from == startFrom && to == startTo) return face;
         }
-
-        return face;
+        return null;
     }
 
     public static List<Vector3> BuildBoundaryForNodeCycle(
-        IReadOnlyList<int> cycleNodeIds,
-        CityData cityData)
+        IReadOnlyList<int> cycleNodeIds, CityData cityData)
     {
-        List<Vector3> points = new List<Vector3>();
-        for (int i = 0; i < cycleNodeIds.Count; i++)
+        Dictionary<int, CityNode> nodes = BuildNodeLookup(cityData);
+        Dictionary<ulong, CitySegment> segments = BuildSegmentLookup(cityData, nodes);
+        return BuildBoundary(cycleNodeIds, cityData, nodes, segments);
+    }
+
+    private static List<Vector3> BuildBoundary(
+        IReadOnlyList<int> cycle, CityData data,
+        IReadOnlyDictionary<int, CityNode> nodes,
+        IReadOnlyDictionary<ulong, CitySegment> segments)
+    {
+        var points = new List<Vector3>();
+        for (int i = 0; i < cycle.Count; i++)
         {
-            CityNode node = cityData.GetNode(cycleNodeIds[i]);
-            if (node == null)
-            {
-                return new List<Vector3>();
-            }
+            CityNode current;
+            CityNode previous;
+            CityNode next;
+            if (!nodes.TryGetValue(cycle[i], out current) ||
+                !nodes.TryGetValue(cycle[(i - 1 + cycle.Count) % cycle.Count], out previous) ||
+                !nodes.TryGetValue(cycle[(i + 1) % cycle.Count], out next)) return new List<Vector3>();
 
-            if (!IsActiveRoundabout(node))
-            {
-                points.Add(node.position);
-                continue;
-            }
+            if (IsRoundabout(current)) AppendRoundaboutArc(points, previous.position, current, next.position);
+            else AppendUnique(points, current.position);
 
-            CityNode previous = cityData.GetNode(
-                cycleNodeIds[(i - 1 + cycleNodeIds.Count) % cycleNodeIds.Count]);
-            CityNode next = cityData.GetNode(
-                cycleNodeIds[(i + 1) % cycleNodeIds.Count]);
-            if (previous == null || next == null)
+            CitySegment edge;
+            if (!IsRoundabout(current) && !IsRoundabout(next) &&
+                segments.TryGetValue(UndirectedKey(current.id, next.id), out edge) && edge.IsCurved())
             {
-                points.Add(node.position);
-                continue;
+                bool forward = edge.nodeA_ID == current.id;
+                for (int sample = 1; sample < CityRoadGeometry.DefaultCurveSamples; sample++)
+                {
+                    float t = sample / (float)CityRoadGeometry.DefaultCurveSamples;
+                    AppendUnique(points, CityRoadGeometry.EvaluatePoint(data, edge, forward ? t : 1f - t));
+                }
             }
-
-            AppendRoundaboutArc(points, previous.position, node, next.position);
         }
         return points;
     }
 
-    private static bool IsActiveRoundabout(CityNode node)
+    private static bool IsRoundabout(CityNode node)
     {
-        int connections = node.connectedSegmentIDs != null
-            ? node.connectedSegmentIDs.Count
-            : 0;
-        return node.junctionType != CityJunctionType.Standard &&
-               node.roundabout != null &&
-               connections >= 3;
+        return node != null && node.junctionType != CityJunctionType.Standard && node.roundabout != null &&
+               node.connectedSegmentIDs != null && node.connectedSegmentIDs.Count >= 3;
     }
 
-    private static void AppendRoundaboutArc(
-        List<Vector3> points,
-        Vector3 previous,
-        CityNode roundabout,
-        Vector3 next)
+    private static void AppendRoundaboutArc(List<Vector3> points, Vector3 previous, CityNode node, Vector3 next)
     {
-        Vector3 center = roundabout.position;
-        Vector3 from = previous - center;
-        Vector3 to = next - center;
-        from.y = 0f;
-        to.y = 0f;
+        Vector3 from = previous - node.position;
+        Vector3 to = next - node.position;
+        from.y = to.y = 0f;
         if (from.sqrMagnitude < 0.0001f || to.sqrMagnitude < 0.0001f)
         {
-            points.Add(center);
+            AppendUnique(points, node.position);
             return;
         }
-
-        float radius =
-            Mathf.Max(1f, roundabout.roundabout.islandRadius) +
-            Mathf.Max(2f, roundabout.roundabout.carriagewayWidth) * 0.5f;
-        float startAngle = Mathf.Atan2(from.z, from.x);
-        float endAngle = Mathf.Atan2(to.z, to.x);
-        float delta = Mathf.DeltaAngle(
-            startAngle * Mathf.Rad2Deg,
-            endAngle * Mathf.Rad2Deg) * Mathf.Deg2Rad;
-        int resolution = Mathf.Clamp(
-            Mathf.CeilToInt(Mathf.Abs(delta) / (Mathf.PI / 12f)),
-            2,
-            12);
-
-        for (int sample = 0; sample <= resolution; sample++)
+        float radius = Mathf.Max(1f, node.roundabout.islandRadius) +
+                       Mathf.Max(2f, node.roundabout.carriagewayWidth) * 0.5f;
+        float start = Mathf.Atan2(from.z, from.x);
+        float end = Mathf.Atan2(to.z, to.x);
+        float delta = Mathf.DeltaAngle(start * Mathf.Rad2Deg, end * Mathf.Rad2Deg) * Mathf.Deg2Rad;
+        int resolution = Mathf.Clamp(Mathf.CeilToInt(Mathf.Abs(delta) / (Mathf.PI / 12f)), 2, 12);
+        for (int i = 0; i <= resolution; i++)
         {
-            float angle = startAngle + delta * (sample / (float)resolution);
-            points.Add(new Vector3(
-                center.x + Mathf.Cos(angle) * radius,
-                center.y,
-                center.z + Mathf.Sin(angle) * radius));
+            float angle = start + delta * (i / (float)resolution);
+            AppendUnique(points, node.position + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius));
         }
     }
 
-    private static float CalculateSignedArea(List<int> cycleNodeIds, CityData cityData)
+    private static void AppendUnique(List<Vector3> points, Vector3 point)
     {
-        if (cycleNodeIds == null || cycleNodeIds.Count < 3)
-        {
-            return 0f;
-        }
+        if (points.Count == 0 || (points[points.Count - 1] - point).sqrMagnitude > 0.0001f) points.Add(point);
+    }
 
+    private static float SignedArea(IReadOnlyList<int> cycle, IReadOnlyDictionary<int, CityNode> nodes)
+    {
         float area = 0f;
-        for (int i = 0; i < cycleNodeIds.Count; i++)
+        for (int i = 0; i < cycle.Count; i++)
         {
-            CityNode n1 = cityData.GetNode(cycleNodeIds[i]);
-            CityNode n2 = cityData.GetNode(cycleNodeIds[(i + 1) % cycleNodeIds.Count]);
-            if (n1 == null || n2 == null)
-            {
-                return 0f;
-            }
-
-            Vector3 v1 = n1.position;
-            Vector3 v2 = n2.position;
-            area += v1.x * v2.z - v2.x * v1.z;
+            Vector3 a = nodes[cycle[i]].position;
+            Vector3 b = nodes[cycle[(i + 1) % cycle.Count]].position;
+            area += a.x * b.z - b.x * a.z;
         }
-
         return area * 0.5f;
     }
 
-    private static string DirectedEdgeKey(int from, int to)
+    private static float SignedArea(IReadOnlyList<Vector3> polygon)
     {
-        return from + "->" + to;
-    }
-
-    private static string CanonicalCycleSignature(List<int> cycle)
-    {
-        string forward = MinRotationSignature(cycle);
-        List<int> reversed = new List<int>(cycle);
-        reversed.Reverse();
-        string backward = MinRotationSignature(reversed);
-        return string.CompareOrdinal(forward, backward) < 0 ? forward : backward;
-    }
-
-    private static string MinRotationSignature(List<int> cycle)
-    {
-        int n = cycle.Count;
-        string best = null;
-        for (int start = 0; start < n; start++)
-        {
-            System.Text.StringBuilder sb = new System.Text.StringBuilder();
-            for (int i = 0; i < n; i++)
-            {
-                if (i > 0) sb.Append('-');
-                sb.Append(cycle[(start + i) % n]);
-            }
-
-            string candidate = sb.ToString();
-            if (best == null || string.CompareOrdinal(candidate, best) < 0)
-            {
-                best = candidate;
-            }
-        }
-
-        return best ?? string.Empty;
-    }
-
-    private static Vector3 ComputeCentroid(List<Vector3> polygon)
-    {
-        Vector3 c = Vector3.zero;
+        float area = 0f;
         for (int i = 0; i < polygon.Count; i++)
         {
-            c += polygon[i];
+            Vector3 a = polygon[i];
+            Vector3 b = polygon[(i + 1) % polygon.Count];
+            area += a.x * b.z - b.x * a.z;
         }
-        return c / polygon.Count;
+        return area * 0.5f;
     }
 
-    private static bool IsPointInPolygonXZ(Vector3 point, List<Vector3> polygon)
+    private static ulong DirectedKey(int from, int to) => ((ulong)(uint)from << 32) | (uint)to;
+    private static ulong UndirectedKey(int a, int b)
     {
-        if (polygon == null || polygon.Count < 3)
-        {
-            return false;
-        }
-
-        bool inside = false;
-        for (int i = 0, j = polygon.Count - 1; i < polygon.Count; j = i++)
-        {
-            Vector3 pi = polygon[i];
-            Vector3 pj = polygon[j];
-
-            bool intersects = ((pi.z > point.z) != (pj.z > point.z)) &&
-                              (point.x < (pj.x - pi.x) * (point.z - pi.z) / (pj.z - pi.z + Mathf.Epsilon) + pi.x);
-            if (intersects)
-            {
-                inside = !inside;
-            }
-        }
-
-        return inside;
+        uint min = (uint)Mathf.Min(a, b);
+        uint max = (uint)Mathf.Max(a, b);
+        return ((ulong)min << 32) | max;
     }
-
 }
-
 }

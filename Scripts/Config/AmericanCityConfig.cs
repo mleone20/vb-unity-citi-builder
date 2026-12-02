@@ -49,6 +49,10 @@ public class AmericanCityConfig : CityConfig
     [Min(50f)]
     public float majorGridSpacing = 500f;
 
+    [Tooltip("Rotazione globale della trama urbana. Evita che ogni città sia allineata agli assi mondo.")]
+    [Range(-180f, 180f)]
+    public float gridRotationDegrees = 0f;
+
     [Tooltip("Spaziatura strade locali all'interno di ogni cella della griglia principale, in metri.")]
     [Min(20f)]
     public float localStreetSpacing = 100f;
@@ -60,6 +64,18 @@ public class AmericanCityConfig : CityConfig
     [Tooltip("Variazione casuale della posizione delle strade locali interne. 0 = griglia perfetta, 0.4 = fino al 40% di spostamento per strada.")]
     [Range(0f, 0.45f)]
     public float blockSizeVariation = 0.25f;
+
+    [Tooltip("Scala della spaziatura locale nel centro. Valori minori producono isolati più densi.")]
+    [Range(0.5f, 1.5f)]
+    public float centerStreetSpacingScale = 0.75f;
+
+    [Tooltip("Scala della spaziatura locale verso il margine urbano.")]
+    [Range(1f, 3f)]
+    public float edgeStreetSpacingScale = 1.65f;
+
+    [Tooltip("Probabilità deterministica di mantenere una strada locale interna. Valori inferiori creano super-isolati.")]
+    [Range(0.35f, 1f)]
+    public float localStreetContinuity = 0.9f;
 
     [Tooltip("Seme per la variazione casuale dei blocchi (stesso seme = stessa città).")]
     public int randomSeed = 42;
@@ -105,6 +121,15 @@ public class AmericanCityConfig : CityConfig
 
     [Tooltip("Profilo stradale per le strade locali all'interno delle celle.")]
     public RoadProfile localStreetProfile;
+
+    [Header("Zoning procedurale")]
+    [Tooltip("Variazione deterministica delle fasce zonali, espressa in punti percentuali del raggio.")]
+    [Range(0f, 20f)]
+    public float zoningNoisePercent = 5f;
+
+    [Tooltip("Attrazione verso zone più centrali per blocchi serviti da strade principali o autostrade.")]
+    [Range(0f, 20f)]
+    public float arterialZoningPullPercent = 8f;
 
     // ========== HELPERS ==========
 
@@ -164,15 +189,21 @@ public class AmericanCityConfig : CityConfig
         maxGenerationRadius       = 1500f;
         mergeThreshold            = 3f;
         majorGridSpacing          = 500f;
+        gridRotationDegrees       = 0f;
         localStreetSpacing        = 100f;
         localStreetMaxRadius      = 1500f;
         blockSizeVariation        = 0.08f;
+        centerStreetSpacingScale  = 0.75f;
+        edgeStreetSpacingScale    = 1.65f;
+        localStreetContinuity     = 0.9f;
         randomSeed                = 42;
         highwayCount              = 2;
         alleyEnabled              = true;
         alleyPositionFraction     = 0.5f;
         alleyMaxRadius            = 1500f;
         snapRadius                = 12f;
+        zoningNoisePercent        = 5f;
+        arterialZoningPullPercent = 8f;
         zoneRings = new List<ZoneRing>
         {
             new ZoneRing { label = "CBD (Downtown)",    maxRadiusPercent = 15f },
@@ -193,15 +224,21 @@ public class AmericanCityConfig : CityConfig
         maxGenerationRadius       = 2400f;
         mergeThreshold            = 3f;
         majorGridSpacing          = 1600f;
+        gridRotationDegrees       = 0f;
         localStreetSpacing        = 100f;
         localStreetMaxRadius      = 2400f;
         blockSizeVariation        = 0.05f;
+        centerStreetSpacingScale  = 0.7f;
+        edgeStreetSpacingScale    = 1.8f;
+        localStreetContinuity     = 0.88f;
         randomSeed                = 42;
         highwayCount              = 2;
         alleyEnabled              = true;
         alleyPositionFraction     = 0.5f;
         alleyMaxRadius            = 2400f; 
         snapRadius                = 20f; 
+        zoningNoisePercent        = 6f;
+        arterialZoningPullPercent = 9f;
         zoneRings = new List<ZoneRing>
         {
             new ZoneRing { label = "CBD",         maxRadiusPercent = 16.67f },
@@ -215,6 +252,20 @@ public class AmericanCityConfig : CityConfig
     {
         base.OnValidate();
         maxGenerationRadius = Mathf.Max(1f, maxGenerationRadius);
+
+        // I campi aggiunti dopo le prime versioni vengono deserializzati a zero
+        // nei vecchi asset. Zero non e' un valore valido per questi parametri:
+        // ripristina quindi i nuovi default senza alterare valori gia' scelti.
+        if (centerStreetSpacingScale <= 0f) centerStreetSpacingScale = 0.75f;
+        if (edgeStreetSpacingScale <= 0f) edgeStreetSpacingScale = 1.65f;
+        if (localStreetContinuity <= 0f) localStreetContinuity = 0.9f;
+
+        gridRotationDegrees = Mathf.Clamp(gridRotationDegrees, -180f, 180f);
+        centerStreetSpacingScale = Mathf.Clamp(centerStreetSpacingScale, 0.5f, 1.5f);
+        edgeStreetSpacingScale = Mathf.Clamp(edgeStreetSpacingScale, 1f, 3f);
+        localStreetContinuity = Mathf.Clamp(localStreetContinuity, 0.35f, 1f);
+        zoningNoisePercent = Mathf.Clamp(zoningNoisePercent, 0f, 20f);
+        arterialZoningPullPercent = Mathf.Clamp(arterialZoningPullPercent, 0f, 20f);
 
         if (zoneRings == null) return;
         foreach (ZoneRing ring in zoneRings)

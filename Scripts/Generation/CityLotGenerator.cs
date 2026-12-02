@@ -57,7 +57,8 @@ public static class CityLotGenerator
             return operationContext.lots;
         }
 
-        // Compatibilità per città senza profilo: semplice frontage interno.
+        // Default moderno per città senza un profilo esplicito: frontage interno
+        // con footprint, clearance stradali e collisioni validate.
         return GenerateFrontageLotsForBlock(
             block, zoning, blockIndex, cityData, false, lotSelectionPlugin);
     }
@@ -112,22 +113,16 @@ public static class CityLotGenerator
             // Se il blocco è orientato verso l'esterno, inverte la direzione
             if (isExterior) inward = -inward;
 
-            float cursor = 0f;
+            float cursor = isExterior
+                ? 0f
+                : edgeRoadClearances[(edgeIdx - 1 + verts.Count) % verts.Count];
+            float usableEnd = isExterior
+                ? edgeLength
+                : edgeLength - edgeRoadClearances[(edgeIdx + 1) % verts.Count];
             int   lotIdx = 0;
 
-            while (cursor < edgeLength)
+            while (cursor < usableEnd)
             {
-                // ── Seleziona prefab e dimensioni lotto ──────────────────────
-                float lotWidth, lotDepth;
-                int prefabIndex = PickCandidateIndex(blockIndex, edgeIdx, lotIdx, candidates, zoning, lotSelectionPlugin);
-                if (prefabIndex < 0)
-                {
-                    break;
-                }
-                Vector2 fp        = candidates[prefabIndex].meta.GetAlignedFootprintSize();
-                lotWidth          = fp.x;
-                lotDepth          = fp.y;
-
                 // ── Gap procedurale deterministico (o override per blocco) ──────
                 float lotGap;
                 if (block.lotGapOverride >= 0f)
@@ -140,82 +135,72 @@ public static class CityLotGenerator
                     gapNoise       = Mathf.Clamp01(gapNoise);
                     lotGap         = Mathf.Lerp(cityData.gapMinimum, cityData.gapMaximum, gapNoise);
                 }
-
-                // ── Posizione lungo l'edge ───────────────────────────────────
                 float posFrom = cursor + lotGap;
-                float posTo   = posFrom + lotWidth;
-
-                // Spazio insufficiente: interrompi questo edge.
-                if (posFrom >= edgeLength) break;
-
-                // Lotto a cavallo della fine: riduci se almeno meta' della larghezza entra.
-                if (posTo > edgeLength)
-                {
-                    float residuo = edgeLength - posFrom;
-                    if (residuo < lotWidth * 0.5f) break;
-                    posTo = edgeLength;
-                }
-
-                // ── Calcolo corners del lotto ────────────────────────────────
-                float   tFrom  = posFrom / edgeLength;
-                float   tTo    = posTo   / edgeLength;
-
-                Vector3 roadFL = Vector3.Lerp(edgeStart, edgeEnd, tFrom);
-                Vector3 roadFR = Vector3.Lerp(edgeStart, edgeEnd, tTo);
-                Vector3 frontL = roadFL + inward * roadSetback;
-                Vector3 frontR = roadFR + inward * roadSetback;
-                Vector3 backL  = isExterior ? frontL + inward * lotDepth : ClampInsidePolygon(frontL, frontL + inward * lotDepth, verts);
-                Vector3 backR  = isExterior ? frontR + inward * lotDepth : ClampInsidePolygon(frontR, frontR + inward * lotDepth, verts);
-
-                // Tutti i fronti sullo stesso edge restano allineati sulla stessa frontage line.
-                frontL = ProjectPointOnFrontageLine(frontL, roadFL + inward * roadSetback, edgeDir);
-                frontR = ProjectPointOnFrontageLine(frontR, roadFR + inward * roadSetback, edgeDir);
-
-                // ── Validazione ──────────────────────────────────────────────
-                List<Vector3> lotVerts = new List<Vector3> { frontL, frontR, backR, backL };
-
-                bool isLotValid = isExterior
-                    ? IsOutsideBuildableArea(lotVerts, verts, roadSetback)
-                    : IsInsideRoadClearances(lotVerts, verts, edgeRoadClearances);
-
                 float skipStep = block.lotGapOverride >= 0f ? block.lotGapOverride : cityData.gapMinimum;
                 if (skipStep <= 0f) skipStep = 0.1f;
+                if (posFrom >= usableEnd) break;
 
-                if (!isLotValid)
+                int preferred = PickCandidateIndex(
+                    blockIndex, edgeIdx, lotIdx, candidates, zoning, lotSelectionPlugin);
+                if (preferred < 0) break;
+                bool placed = false;
+                float acceptedEnd = posFrom;
+                for (int attempt = 0; attempt < candidates.Count; attempt++)
                 {
-                    cursor += skipStep;
-                    lotIdx++;
-                    continue;
+                    int prefabIndex = (preferred + attempt) % candidates.Count;
+                    Vector2 footprint = candidates[prefabIndex].meta.GetAlignedFootprintSize();
+                    float lotWidth = footprint.x;
+                    float lotDepth = footprint.y;
+                    float posTo = posFrom + lotWidth;
+                    if (posTo > usableEnd) continue;
+
+                    Vector3 roadFL = Vector3.Lerp(edgeStart, edgeEnd, posFrom / edgeLength);
+                    Vector3 roadFR = Vector3.Lerp(edgeStart, edgeEnd, posTo / edgeLength);
+                    Vector3 frontL = ProjectPointOnFrontageLine(
+                        roadFL + inward * roadSetback, roadFL + inward * roadSetback, edgeDir);
+                    Vector3 frontR = ProjectPointOnFrontageLine(
+                        roadFR + inward * roadSetback, roadFR + inward * roadSetback, edgeDir);
+                    Vector3 backL = isExterior
+                        ? frontL + inward * lotDepth
+                        : ClampInsidePolygon(frontL, frontL + inward * lotDepth, verts);
+                    Vector3 backR = isExterior
+                        ? frontR + inward * lotDepth
+                        : ClampInsidePolygon(frontR, frontR + inward * lotDepth, verts);
+
+                    // Il lotto deve contenere davvero il footprint: nessun prefab
+                    // viene assegnato a una particella accorciata al bordo.
+                    if (Vector3.Distance(frontL, backL) < lotDepth * 0.98f ||
+                        Vector3.Distance(frontR, backR) < lotDepth * 0.98f) continue;
+
+                    List<Vector3> lotVerts = new List<Vector3> { frontL, frontR, backR, backL };
+                    bool valid = isExterior
+                        ? IsOutsideBuildableArea(lotVerts, verts, roadSetback)
+                        : IsInsideRoadClearances(lotVerts, verts, edgeRoadClearances);
+                    if (!valid) continue;
+
+                    Vector2[] polygon = ToXZ(frontL, frontR, backR, backL);
+                    if (OverlapsAny(polygon, occupied)) continue;
+
+                    occupied.Add(polygon);
+                    Quaternion rotation = Quaternion.FromToRotation(
+                        candidates[prefabIndex].meta.GetFrontageDirectionLocal(), -inward);
+                    lots.Add(new CityLot(blockIndex * 1000 + tempID, block.id)
+                    {
+                        buildingCenter = (frontL + frontR + backL + backR) * 0.25f,
+                        buildingHeight = buildingHeight,
+                        vertices = lotVerts,
+                        lotGap = lotGap,
+                        assignedPrefabIndex = prefabIndex,
+                        assignedSpawnRotation = rotation,
+                        hasAssignedSpawnRotation = true
+                    });
+                    tempID++;
+                    acceptedEnd = posTo;
+                    placed = true;
+                    break;
                 }
 
-                Vector2[] poly2D = ToXZ(frontL, frontR, backR, backL);
-                if (OverlapsAny(poly2D, occupied))
-                {
-                    cursor += skipStep;
-                    lotIdx++;
-                    continue;
-                }
-
-                // ── Creazione lotto ──────────────────────────────────────────
-                occupied.Add(poly2D);
-
-                Vector3 desiredFrontDirection = -inward;
-                Vector3 localFrontDirection = candidates[prefabIndex].meta.GetFrontageDirectionLocal();
-                Quaternion assignedRotation = Quaternion.FromToRotation(localFrontDirection, desiredFrontDirection);
-
-                lots.Add(new CityLot(blockIndex * 1000 + tempID, block.id)
-                {
-                    buildingCenter          = (frontL + frontR + backL + backR) * 0.25f,
-                    buildingHeight          = buildingHeight,
-                    vertices                = lotVerts,
-                    lotGap                  = lotGap,
-                    assignedPrefabIndex     = prefabIndex,
-                    assignedSpawnRotation   = assignedRotation,
-                    hasAssignedSpawnRotation = true
-                });
-
-                tempID++;
-                cursor = posTo + lotGap;
+                cursor = placed ? acceptedEnd + lotGap : cursor + skipStep;
                 lotIdx++;
             }
         }
@@ -246,15 +231,16 @@ public static class CityLotGenerator
         GetProjectionBounds(polygon, tangent, forward,
             out float minW, out float maxW, out float minD, out float maxD);
 
-        float cellWidth = 0f;
-        float cellDepth = 0f;
+        float cellWidth = float.MaxValue;
+        float cellDepth = float.MaxValue;
         for (int i = 0; i < candidates.Count; i++)
         {
             Vector2 footprint = candidates[i].meta.GetAlignedFootprintSize();
-            cellWidth = Mathf.Max(cellWidth, footprint.x);
-            cellDepth = Mathf.Max(cellDepth, footprint.y);
+            cellWidth = Mathf.Min(cellWidth, footprint.x);
+            cellDepth = Mathf.Min(cellDepth, footprint.y);
         }
-        if (cellWidth <= 0f || cellDepth <= 0f) return result;
+        if (!float.IsFinite(cellWidth) || !float.IsFinite(cellDepth) ||
+            cellWidth <= 0f || cellDepth <= 0f) return result;
 
         float roadMargin = GetMaximumRoadSetback(context.cityData, polygon);
         int maximumRows = Mathf.Max(1, operation.maximumRows);
@@ -292,44 +278,53 @@ public static class CityLotGenerator
                  w <= maxW - roadMargin - cellWidth * 0.5f;
                  w += cellWidth + Mathf.Max(0f, operation.columnGap), column++)
             {
-                int candidateIndex = PickCandidateIndex(
+                int preferredIndex = PickCandidateIndex(
                     context.blockIndex, 1000 + row, column, candidates,
                     context.zoneType, context.lotSelectionPlugin);
-                if (candidateIndex < 0 || candidateIndex >= candidates.Count) continue;
-
-                CityBuilderPrefab metadata = candidates[candidateIndex].meta;
-                Vector2 footprint = metadata.GetAlignedFootprintSize();
                 Vector3 center = tangent * w + forward * d;
                 center.y = centerY;
-                List<Vector3> lotVertices = BuildOrientedRectangle(
-                    center, tangent, forward, footprint.x, footprint.y);
-                Vector2[] lotPolygon = ToXZ(
-                    lotVertices[0], lotVertices[1],
-                    lotVertices[2], lotVertices[3]);
-
-                if (!IsInsideBuildableArea(lotVertices, polygon, roadMargin) ||
-                    OverlapsAny(lotPolygon, occupied) ||
-                    OverlapsAny(lotPolygon, reservedPolygons))
+                if (preferredIndex < 0 || preferredIndex >= candidates.Count)
                 {
                     continue;
                 }
 
-                Vector3 desiredFront = -forward;
-                Quaternion rotation = Quaternion.FromToRotation(
-                    metadata.GetFrontageDirectionLocal(), desiredFront);
-                result.Add(new CityLot(context.blockIndex * 100000 + lotSequence, context.block.id)
+                // Se il prefab scelto non entra in questa cella, prova in ordine
+                // deterministico gli altri candidati. Evita buchi artificiali
+                // dovuti a un singolo edificio grande estratto casualmente.
+                for (int attempt = 0; attempt < candidates.Count; attempt++)
                 {
-                    buildingCenter = center,
-                    buildingHeight = context.cityData.GetZoneHeight(context.zoneType),
-                    vertices = lotVertices,
-                    lotGap = operation.columnGap,
-                    assignedPrefabIndex = candidateIndex,
-                    assignedSpawnRotation = rotation,
-                    hasAssignedSpawnRotation = true
-                });
-                occupied.Add(lotPolygon);
-                lotSequence++;
-                filledThisRow = true;
+                    int candidateIndex = (preferredIndex + attempt) % candidates.Count;
+                    CityBuilderPrefab metadata = candidates[candidateIndex].meta;
+                    Vector2 footprint = metadata.GetAlignedFootprintSize();
+                    List<Vector3> lotVertices = BuildOrientedRectangle(
+                        center, tangent, forward, footprint.x, footprint.y);
+                    Vector2[] lotPolygon = ToXZ(lotVertices);
+
+                    if (!IsInsideBuildableArea(lotVertices, polygon, roadMargin) ||
+                        OverlapsAny(lotPolygon, occupied) ||
+                        OverlapsAny(lotPolygon, reservedPolygons))
+                    {
+                        continue;
+                    }
+
+                    Vector3 desiredFront = -forward;
+                    Quaternion rotation = Quaternion.FromToRotation(
+                        metadata.GetFrontageDirectionLocal(), desiredFront);
+                    result.Add(new CityLot(context.blockIndex * 100000 + lotSequence, context.block.id)
+                    {
+                        buildingCenter = center,
+                        buildingHeight = context.cityData.GetZoneHeight(context.zoneType),
+                        vertices = lotVertices,
+                        lotGap = operation.columnGap,
+                        assignedPrefabIndex = candidateIndex,
+                        assignedSpawnRotation = rotation,
+                        hasAssignedSpawnRotation = true
+                    });
+                    occupied.Add(lotPolygon);
+                    lotSequence++;
+                    filledThisRow = true;
+                    break;
+                }
             }
             if (filledThisRow) filledRows++;
         }
@@ -494,55 +489,48 @@ public static class CityLotGenerator
                 Vector3 center = new Vector3(cx, centerY, cz);
 
                 // Prefab e rotazione (multipli di 90°, deterministici).
-                int prefabIndex = PickCandidateIndex(blockIndex, cellIdx, 0, candidates, zoning, lotSelectionPlugin);
-                if (prefabIndex < 0)
-                {
-                    cellIdx++;
-                    continue;
-                }
+                int preferredIndex = PickCandidateIndex(blockIndex, cellIdx, 0, candidates, zoning, lotSelectionPlugin);
                 int   angleSteps  = Mathf.Abs(blockIndex * 7 + cellIdx * 13) % 4;
                 float angleDeg    = angleSteps * 90f;
                 Quaternion rot    = Quaternion.Euler(0f, angleDeg, 0f);
 
-                Vector2 footprint = candidates[prefabIndex].meta.GetAlignedFootprintSize();
-                float hw = footprint.x * 0.5f;
-                float hd = footprint.y * 0.5f;
-
-                // Corner del rettangolo ruotato centrato nel punto.
-                Vector3 frontL = center + rot * new Vector3(-hw, 0f, -hd);
-                Vector3 frontR = center + rot * new Vector3( hw, 0f, -hd);
-                Vector3 backR  = center + rot * new Vector3( hw, 0f,  hd);
-                Vector3 backL  = center + rot * new Vector3(-hw, 0f,  hd);
-
-                List<Vector3> lotVerts = new List<Vector3> { frontL, frontR, backR, backL };
-
-                if (!IsInsideBuildableArea(lotVerts, verts, margin))
+                if (preferredIndex >= 0 && preferredIndex < candidates.Count)
                 {
-                    cellIdx++;
-                    continue;
+                    // Come nel grid-fill, un candidato troppo grande non deve
+                    // annullare l'intera cella se ne esiste uno compatibile.
+                    for (int attempt = 0; attempt < candidates.Count; attempt++)
+                    {
+                        int prefabIndex = (preferredIndex + attempt) % candidates.Count;
+                        Vector2 footprint = candidates[prefabIndex].meta.GetAlignedFootprintSize();
+                        float hw = footprint.x * 0.5f;
+                        float hd = footprint.y * 0.5f;
+
+                        Vector3 frontL = center + rot * new Vector3(-hw, 0f, -hd);
+                        Vector3 frontR = center + rot * new Vector3( hw, 0f, -hd);
+                        Vector3 backR  = center + rot * new Vector3( hw, 0f,  hd);
+                        Vector3 backL  = center + rot * new Vector3(-hw, 0f,  hd);
+                        List<Vector3> lotVerts = new List<Vector3> { frontL, frontR, backR, backL };
+
+                        if (!IsInsideBuildableArea(lotVerts, verts, margin)) continue;
+
+                        Vector2[] poly2D = ToXZ(frontL, frontR, backR, backL);
+                        if (OverlapsAny(poly2D, occupied)) continue;
+
+                        occupied.Add(poly2D);
+                        lots.Add(new CityLot(blockIndex * 1000 + tempID, block.id)
+                        {
+                            buildingCenter           = center,
+                            buildingHeight           = buildingHeight,
+                            vertices                 = lotVerts,
+                            lotGap                   = cityData.gapMinimum,
+                            assignedPrefabIndex      = prefabIndex,
+                            assignedSpawnRotation    = rot,
+                            hasAssignedSpawnRotation = true
+                        });
+                        tempID++;
+                        break;
+                    }
                 }
-
-                Vector2[] poly2D = ToXZ(frontL, frontR, backR, backL);
-                if (OverlapsAny(poly2D, occupied))
-                {
-                    cellIdx++;
-                    continue;
-                }
-
-                occupied.Add(poly2D);
-
-                lots.Add(new CityLot(blockIndex * 1000 + tempID, block.id)
-                {
-                    buildingCenter           = center,
-                    buildingHeight           = buildingHeight,
-                    vertices                 = lotVerts,
-                    lotGap                   = cityData.gapMinimum,
-                    assignedPrefabIndex      = prefabIndex,
-                    assignedSpawnRotation    = rot,
-                    hasAssignedSpawnRotation = true
-                });
-
-                tempID++;
                 cellIdx++;
             }
         }

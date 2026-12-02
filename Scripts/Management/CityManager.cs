@@ -138,11 +138,14 @@ public class CityManager : MonoBehaviour
                     otherB.connectedSegmentIDs.Remove(seg.id);
                 }
 
+                if (bulkSegmentsByPair != null)
+                    bulkSegmentsByPair.Remove(GetSegmentPairKey(seg.nodeA_ID, seg.nodeB_ID));
                 cityData.segments.RemoveAt(i);
             }
         }
 
         cityData.nodes.Remove(node);
+        if (bulkEditDepth > 0) InvalidateBulkNodeSpatialIndex();
         if (selectedNodeID == nodeID)
         {
             selectedNodeID = -1;
@@ -255,6 +258,9 @@ public class CityManager : MonoBehaviour
         if (nodeA != null) nodeA.connectedSegmentIDs.Remove(segmentID);
         if (nodeB != null) nodeB.connectedSegmentIDs.Remove(segmentID);
 
+        if (bulkSegmentsByPair != null)
+            bulkSegmentsByPair.Remove(GetSegmentPairKey(segment.nodeA_ID, segment.nodeB_ID));
+
         if (selectedSegmentID == segmentID)
         {
             selectedSegmentID = -1;
@@ -271,7 +277,7 @@ public class CityManager : MonoBehaviour
     /// Inserisce un nodo lungo un segmento e lo sostituisce con due segmenti.
     /// Per le curve Bezier usa de Casteljau, quindi la forma non cambia.
     /// </summary>
-    public CityNode SplitSegment(int segmentID, float t = 0.5f)
+    public CityNode SplitSegment(int segmentID, float t = 0.5f, int existingNodeID = -1)
     {
         if (cityData == null)
         {
@@ -315,16 +321,23 @@ public class CityManager : MonoBehaviour
             splitPosition = Vector3.Lerp(nodeA.position, nodeB.position, t);
         }
 
-        int newNodeID = cityData.GetNextNodeID();
-        var newNode = new CityNode(newNodeID, splitPosition);
+        CityNode newNode = existingNodeID >= 0 ? cityData.GetNode(existingNodeID) : null;
+        bool reuseExistingNode = newNode != null &&
+                                 newNode.id != nodeA.id && newNode.id != nodeB.id;
+        if (!reuseExistingNode)
+        {
+            int newNodeID = cityData.GetNextNodeID();
+            newNode = new CityNode(newNodeID, splitPosition);
+        }
+        int splitNodeID = newNode.id;
         int leftID = cityData.GetNextSegmentID();
         int rightID = cityData.GetNextSegmentID();
-        var left = new CitySegment(leftID, nodeA.id, newNodeID, source.width)
+        var left = new CitySegment(leftID, nodeA.id, splitNodeID, source.width)
         {
             roadProfile = source.roadProfile,
             geometryType = source.geometryType
         };
-        var right = new CitySegment(rightID, newNodeID, nodeB.id, source.width)
+        var right = new CitySegment(rightID, splitNodeID, nodeB.id, source.width)
         {
             roadProfile = source.roadProfile,
             geometryType = source.geometryType
@@ -347,12 +360,22 @@ public class CityManager : MonoBehaviour
         nodeB.connectedSegmentIDs.Remove(source.id);
         nodeA.connectedSegmentIDs.Add(left.id);
         nodeB.connectedSegmentIDs.Add(right.id);
-        newNode.connectedSegmentIDs.Add(left.id);
-        newNode.connectedSegmentIDs.Add(right.id);
+        if (!newNode.connectedSegmentIDs.Contains(left.id)) newNode.connectedSegmentIDs.Add(left.id);
+        if (!newNode.connectedSegmentIDs.Contains(right.id)) newNode.connectedSegmentIDs.Add(right.id);
         cityData.segments.Remove(source);
-        cityData.nodes.Add(newNode);
+        if (!reuseExistingNode)
+        {
+            cityData.nodes.Add(newNode);
+            AddNodeToBulkSpatialIndex(newNode);
+        }
         cityData.segments.Add(left);
         cityData.segments.Add(right);
+        if (bulkSegmentsByPair != null)
+        {
+            bulkSegmentsByPair.Remove(GetSegmentPairKey(source.nodeA_ID, source.nodeB_ID));
+            bulkSegmentsByPair[GetSegmentPairKey(left.nodeA_ID, left.nodeB_ID)] = left;
+            bulkSegmentsByPair[GetSegmentPairKey(right.nodeA_ID, right.nodeB_ID)] = right;
+        }
 
         SetSelectedNodeID(newNode.id);
 #if UNITY_EDITOR
@@ -662,6 +685,12 @@ public class CityManager : MonoBehaviour
 #if UNITY_EDITOR
         if (cityData != null) UnityEditor.EditorUtility.SetDirty(cityData);
 #endif
+    }
+
+    public void InvalidateBulkNodeSpatialIndex()
+    {
+        bulkNodesByCell = null;
+        bulkNodeCellSize = 0f;
     }
 
     private CityNode FindNearestNodeBulk(Vector3 position, float threshold)

@@ -145,6 +145,7 @@ public class AmericanFullProcessPlugin : ICityProcessPlugin, ICityProcessPluginE
             EditorUtility.SetDirty(cityData);
         }
 
+        CityGenerationValidator.AppendWarnings(cityData, total);
         SceneView.RepaintAll();
         return total;
     }

@@ -1,4 +1,6 @@
 using NUnit.Framework;
+using System.Collections.Generic;
+using System.Reflection;
 using UnityEngine;
 using UnityEngine.TestTools;
 using BSCCityBuilder.Core;
@@ -6,6 +8,11 @@ using BSCCityBuilder.Editor.Roads;
 using BSCCityBuilder.Generation;
 using BSCCityBuilder.Management;
 using BSCCityBuilder.Rendering;
+using BSCCityBuilder.Editor.Tools;
+using BSCCityBuilder.Config;
+using BSCCityBuilder.Components;
+using BSCCityBuilder.Plugins;
+using BSCCityBuilder.Editor.Plugins.Default;
 
 namespace BSCCityBuilder.Editor.Roads.Tests
 {
@@ -90,6 +97,84 @@ public sealed class CityRoadMeshGenerationHostTests
         {
             Object.DestroyImmediate(local);
             Object.DestroyImmediate(highway);
+        }
+    }
+
+    [Test]
+    public void GeNaMixedProfileJunction_CreatesPatchWithoutSplittingRoads()
+    {
+        RoadProfile main = ScriptableObject.CreateInstance<RoadProfile>();
+        RoadProfile local = ScriptableObject.CreateInstance<RoadProfile>();
+        GameObject patchParent = new GameObject("Patch Parent");
+        Material material = new Material(Shader.Find("Hidden/InternalErrorShader"));
+        try
+        {
+            main.hierarchyLevel = RoadHierarchyLevel.MainRoad;
+            main.roadWidth = 13f;
+            main.intersectionClearanceRadius = 9f;
+            main.meshMaterial = material;
+            local.hierarchyLevel = RoadHierarchyLevel.LocalStreet;
+            local.roadWidth = 8f;
+            local.intersectionClearanceRadius = 6f;
+
+            const int junctionId = 10;
+            var paths = new List<RoadPathBuildData>
+            {
+                CreateTestPath(1, junctionId, 11, Vector3.zero, Vector3.forward * 20f, main),
+                CreateTestPath(2, 12, junctionId, Vector3.back * 20f, Vector3.zero, main),
+                CreateTestPath(3, junctionId, 13, Vector3.zero, Vector3.right * 20f, local),
+                CreateTestPath(4, 14, junctionId, Vector3.left * 20f, Vector3.zero, local)
+            };
+            var request = new RoadNetworkBuildRequest
+            {
+                paths = paths,
+                junctions = new[]
+                {
+                    new RoadJunctionBuildData
+                    {
+                        nodeId = junctionId,
+                        position = Vector3.zero,
+                        connectedSegmentIds = new[] { 1, 2, 3, 4 }
+                    }
+                }
+            };
+
+            MethodInfo method = typeof(
+                BSCCityBuilder.Editor.Roads.GeNa.GeNaRoadMeshGenerationEngine)
+                .GetMethod(
+                    "BuildMixedProfileJunctionSurfaces",
+                    BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.That(method, Is.Not.Null);
+            var report = new RoadMeshBuildResult();
+            int generated = (int)method.Invoke(null, new object[]
+            {
+                request,
+                paths,
+                new GeNaRoadMeshSettings(),
+                patchParent.transform,
+                report
+            });
+
+            Assert.That(generated, Is.EqualTo(1));
+            Assert.That(paths.Count, Is.EqualTo(4));
+            Assert.That(patchParent.transform.childCount, Is.EqualTo(1));
+            Transform patchRoot = patchParent.transform.GetChild(0);
+            Assert.That(patchRoot.childCount, Is.EqualTo(1));
+            MeshFilter filter = patchRoot.GetChild(0).GetComponent<MeshFilter>();
+            Assert.That(filter, Is.Not.Null);
+            Assert.That(filter.sharedMesh, Is.Not.Null);
+            Assert.That(filter.sharedMesh.vertexCount, Is.GreaterThanOrEqualTo(5));
+            for (int i = 0; i < paths.Count; i++)
+            {
+                Assert.That(paths[i].segmentId, Is.EqualTo(i + 1));
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(patchParent);
+            Object.DestroyImmediate(material);
+            Object.DestroyImmediate(main);
+            Object.DestroyImmediate(local);
         }
     }
 
@@ -221,6 +306,210 @@ public sealed class CityRoadMeshGenerationHostTests
         }
     }
 
+    [Test]
+    public void BlockDetector_FindsOneInteriorFacePerDisconnectedComponent()
+    {
+        CityManager manager = AddCityManager();
+        manager.SetCityData(cityData);
+        AddSquare(manager, Vector3.zero, 10f);
+        AddSquare(manager, Vector3.right * 30f, 10f);
+
+        var blocks = CityBlockDetector.DetectBlocks(cityData);
+
+        Assert.That(blocks.Count, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void BlockDetector_PreservesBezierGeometryInBoundary()
+    {
+        CityManager manager = AddCityManager();
+        manager.SetCityData(cityData);
+        CityNode a = manager.AddNode(new Vector3(0f, 0f, 0f));
+        CityNode b = manager.AddNode(new Vector3(10f, 0f, 0f));
+        CityNode c = manager.AddNode(new Vector3(10f, 0f, 10f));
+        CityNode d = manager.AddNode(new Vector3(0f, 0f, 10f));
+        CitySegment curved = manager.AddSegment(a.id, b.id);
+        curved.geometryType = CitySegmentGeometryType.Bezier;
+        curved.controlPointA = new Vector3(3f, 0f, -3f);
+        curved.controlPointB = new Vector3(7f, 0f, -3f);
+        manager.AddSegment(b.id, c.id);
+        manager.AddSegment(c.id, d.id);
+        manager.AddSegment(d.id, a.id);
+
+        var blocks = CityBlockDetector.DetectBlocks(cityData);
+
+        Assert.That(blocks.Count, Is.EqualTo(1));
+        Assert.That(blocks[0].Count, Is.GreaterThan(4));
+    }
+
+    [Test]
+    public void Planarizer_SplitsCrossingRoadsIntoSharedIntersection()
+    {
+        CityManager manager = AddCityManager();
+        manager.SetCityData(cityData);
+        CityNode left = manager.AddNode(new Vector3(-10f, 0f, 0f));
+        CityNode right = manager.AddNode(new Vector3(10f, 0f, 0f));
+        CityNode down = manager.AddNode(new Vector3(0f, 0f, -10f));
+        CityNode up = manager.AddNode(new Vector3(0f, 0f, 10f));
+        manager.AddSegment(left.id, right.id);
+        manager.AddSegment(down.id, up.id);
+
+        int splitRoads = CityRoadPlanarizer.Planarize(manager, 0.25f);
+
+        Assert.That(splitRoads, Is.EqualTo(2));
+        Assert.That(cityData.nodes.Count, Is.EqualTo(5));
+        Assert.That(cityData.segments.Count, Is.EqualTo(4));
+        Assert.That(manager.FindNearestNode(Vector3.zero, 0.1f), Is.Not.Null);
+    }
+
+    [Test]
+    public void Planarizer_DoesNotJoinGradeSeparatedRoads()
+    {
+        CityManager manager = AddCityManager();
+        manager.SetCityData(cityData);
+        CityNode left = manager.AddNode(new Vector3(-10f, 0f, 0f));
+        CityNode right = manager.AddNode(new Vector3(10f, 0f, 0f));
+        CityNode down = manager.AddNode(new Vector3(0f, 8f, -10f));
+        CityNode up = manager.AddNode(new Vector3(0f, 8f, 10f));
+        manager.AddSegment(left.id, right.id);
+        manager.AddSegment(down.id, up.id);
+
+        int splitRoads = CityRoadPlanarizer.Planarize(manager, 0.25f);
+
+        Assert.That(splitRoads, Is.EqualTo(0));
+        Assert.That(cityData.nodes.Count, Is.EqualTo(4));
+        Assert.That(cityData.segments.Count, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void AmericanRoadNetwork_UsesRotationAndLeavesNoOrphanNodes()
+    {
+        CityManager manager = AddCityManager();
+        manager.SetCityData(cityData);
+        AmericanCityConfig config = ScriptableObject.CreateInstance<AmericanCityConfig>();
+        try
+        {
+            config.maxGenerationRadius = 260f;
+            config.majorGridSpacing = 130f;
+            config.localStreetSpacing = 55f;
+            config.localStreetMaxRadius = 240f;
+            config.gridRotationDegrees = 27f;
+            config.localStreetContinuity = 0.72f;
+            config.alleyEnabled = false;
+            config.highwayCount = 1;
+            config.mergeThreshold = 1f;
+            config.snapRadius = 2f;
+
+            manager.BeginBulkEdit("Generate test city");
+            try
+            {
+                new AmericanRoadNetworkPlugin().GenerateRoadNetwork(new CityGenerationContext
+                {
+                    manager = manager,
+                    cityData = cityData,
+                    config = config
+                });
+            }
+            finally
+            {
+                manager.EndBulkEdit();
+            }
+
+            Assert.That(cityData.nodes.Count, Is.GreaterThan(4));
+            Assert.That(cityData.segments.Count, Is.GreaterThan(2));
+            Assert.That(cityData.nodes, Has.All.Matches<CityNode>(
+                node => node != null && node.connectedSegmentIDs.Count > 0));
+            Assert.That(cityData.nodes, Has.Some.Matches<CityNode>(
+                node => Mathf.Abs(node.position.x) > 1f && Mathf.Abs(node.position.z) > 1f));
+        }
+        finally
+        {
+            Object.DestroyImmediate(config);
+        }
+    }
+
+    [Test]
+    public void FrontageLots_AlwaysContainAssignedPrefabFootprint()
+    {
+        ZoneType zone = ScriptableObject.CreateInstance<ZoneType>();
+        GameObject largeObject = new GameObject("Large Lot Prefab");
+        GameObject smallObject = new GameObject("Small Lot Prefab");
+        try
+        {
+            CityBuilderPrefab large = largeObject.AddComponent<CityBuilderPrefab>();
+            large.autoComputeFromRenderers = false;
+            large.footprintSize = new Vector2(13f, 8f);
+            CityBuilderPrefab small = smallObject.AddComponent<CityBuilderPrefab>();
+            small.autoComputeFromRenderers = false;
+            small.footprintSize = new Vector2(7f, 6f);
+            zone.buildingPrefabEntries.Add(new ZonePrefabSpawnEntry { prefab = largeObject, spawnProbability = 1f });
+            zone.buildingPrefabEntries.Add(new ZonePrefabSpawnEntry { prefab = smallObject, spawnProbability = 1f });
+            var block = new CityBlock(1)
+            {
+                vertices = new System.Collections.Generic.List<Vector3>
+                {
+                    new Vector3(0f, 0f, 0f), new Vector3(30f, 0f, 0f),
+                    new Vector3(30f, 0f, 30f), new Vector3(0f, 0f, 30f)
+                }
+            };
+            cityData.globalRoadWidth = 2f;
+
+            var lots = CityLotGenerator.GenerateFrontageLotsForBlock(
+                block, zone, 0, cityData, false, new DefaultLotSelectionPlugin());
+
+            Assert.That(lots.Count, Is.GreaterThan(0));
+            for (int i = 0; i < lots.Count; i++)
+            {
+                Vector2 expected = lots[i].assignedPrefabIndex == 0
+                    ? large.GetAlignedFootprintSize()
+                    : small.GetAlignedFootprintSize();
+                Assert.That(Vector3.Distance(lots[i].vertices[0], lots[i].vertices[1]),
+                    Is.GreaterThanOrEqualTo(expected.x * 0.98f));
+                Assert.That(Vector3.Distance(lots[i].vertices[0], lots[i].vertices[3]),
+                    Is.GreaterThanOrEqualTo(expected.y * 0.98f));
+            }
+        }
+        finally
+        {
+            Object.DestroyImmediate(largeObject);
+            Object.DestroyImmediate(smallObject);
+            Object.DestroyImmediate(zone);
+        }
+    }
+
+    private static void AddSquare(CityManager manager, Vector3 origin, float size)
+    {
+        CityNode a = manager.AddNode(origin);
+        CityNode b = manager.AddNode(origin + Vector3.right * size);
+        CityNode c = manager.AddNode(origin + new Vector3(size, 0f, size));
+        CityNode d = manager.AddNode(origin + Vector3.forward * size);
+        manager.AddSegment(a.id, b.id);
+        manager.AddSegment(b.id, c.id);
+        manager.AddSegment(c.id, d.id);
+        manager.AddSegment(d.id, a.id);
+    }
+
+    private static RoadPathBuildData CreateTestPath(
+        int segmentId,
+        int startNodeId,
+        int endNodeId,
+        Vector3 start,
+        Vector3 end,
+        RoadProfile profile)
+    {
+        return new RoadPathBuildData
+        {
+            segmentId = segmentId,
+            startNodeId = startNodeId,
+            endNodeId = endNodeId,
+            width = profile.roadWidth,
+            intersectionClearance = profile.intersectionClearanceRadius,
+            profile = profile,
+            material = profile.meshMaterial,
+            points = new[] { start, end }
+        };
+    }
+
     private static Vector3 EvaluateBezier(
         Vector3 p0,
         Vector3 p1,
@@ -246,9 +535,6 @@ public sealed class CityRoadMeshGenerationHostTests
 
     private CityManager AddCityManager()
     {
-        LogAssert.Expect(
-            LogType.Warning,
-            "[CityManager] CityData non assegnato! Crea un asset CityData e assegnalo nell'Inspector.");
         return managerObject.AddComponent<CityManager>();
     }
 }
