@@ -131,40 +131,95 @@ public static class CityGenerationPipelineHost
             return 0;
         }
 
-        context.cityData.lots.Clear();
-        foreach (CityBlock block in context.cityData.blocks)
+        Undo.RecordObject(context.cityData, "Generate Lots");
+        int lotCount = RegenerateLots(context, layoutPlugin, null, 0f, 1f);
+        SceneView.RepaintAll();
+        return lotCount;
+    }
+
+    /// <summary>
+    /// Rigenera i lotti di un solo blocco, anche se bloccato (azione esplicita
+    /// dell'utente). Gli altri blocchi non vengono toccati.
+    /// </summary>
+    public static int GenerateLotsForBlock(CityManager manager, CityConfig config, int blockId)
+    {
+        CityGenerationContext context = BuildContext(manager, config);
+        CityPluginSettings settings = CityPluginSettingsEditorUtility.GetOrCreateSettings();
+        ILotLayoutPlugin layoutPlugin = CityPluginRegistry.Create<ILotLayoutPlugin>(
+            CityPluginCategory.LotLayout, settings.GetActivePluginId(CityPluginCategory.LotLayout));
+        if (layoutPlugin == null || context.cityData == null || context.cityData.GetBlock(blockId) == null)
         {
-            if (block != null)
-            {
-                block.lotIDs.Clear();
-            }
+            return 0;
         }
 
-        int lotCount = 0;
-        for (int i = 0; i < context.cityData.blocks.Count; i++)
-        {
-            CityGenerationProgress.Report(
-                context.cityData.blocks.Count > 0 ? (float)i / context.cityData.blocks.Count : 1f,
-                "Generazione lotti: blocco " + (i + 1) + " di " + context.cityData.blocks.Count);
-            CityBlock block = context.cityData.blocks[i];
-            if (block == null)
-            {
-                continue;
-            }
+        Undo.RecordObject(context.cityData, "Regenerate Block Lots");
+        int lotCount = RegenerateLots(context, layoutPlugin, block => block.id == blockId, 0f, 1f, true);
+        SceneView.RepaintAll();
+        return lotCount;
+    }
 
+    /// <summary>
+    /// Rimuove e rigenera i lotti dei blocchi selezionati da <paramref name="filter"/>
+    /// (tutti se null). I blocchi bloccati vengono saltati, salvo
+    /// <paramref name="includeLocked"/>. Il seed di ogni blocco dipende dalla sua
+    /// posizione, quindi il risultato non cambia se gli altri blocchi cambiano.
+    /// </summary>
+    public static int RegenerateLots(
+        CityGenerationContext context,
+        ILotLayoutPlugin layoutPlugin,
+        System.Func<CityBlock, bool> filter,
+        float progressFrom,
+        float progressTo,
+        bool includeLocked = false)
+    {
+        CityData data = context != null ? context.cityData : null;
+        if (data == null || layoutPlugin == null) return 0;
+
+        var targetBlockIds = new HashSet<int>();
+        for (int i = 0; i < data.blocks.Count; i++)
+        {
+            CityBlock block = data.blocks[i];
+            if (block == null || (!includeLocked && block.layoutLocked)) continue;
+            if (filter != null && !filter(block)) continue;
+            targetBlockIds.Add(block.id);
+        }
+
+        // Rimuove i lotti dei blocchi interessati e quelli orfani (blocco inesistente).
+        var existingBlockIds = new HashSet<int>();
+        for (int i = 0; i < data.blocks.Count; i++)
+            if (data.blocks[i] != null) existingBlockIds.Add(data.blocks[i].id);
+        data.lots.RemoveAll(lot => lot == null ||
+                                   targetBlockIds.Contains(lot.blockID) ||
+                                   !existingBlockIds.Contains(lot.blockID));
+
+        int lotCount = 0;
+        int processed = 0;
+        for (int i = 0; i < data.blocks.Count; i++)
+        {
+            CityBlock block = data.blocks[i];
+            if (block == null || !targetBlockIds.Contains(block.id)) continue;
+
+            CityGenerationProgress.Report(
+                Mathf.Lerp(progressFrom, progressTo, (float)processed / Mathf.Max(1, targetBlockIds.Count)),
+                "Generazione lotti: blocco " + (processed + 1) + " di " + targetBlockIds.Count);
+            processed++;
+
+            block.lotIDs.Clear();
             List<CityLot> generated = layoutPlugin.GenerateLotsForBlock(context, block, i);
+            if (generated == null) continue;
             for (int l = 0; l < generated.Count; l++)
             {
                 CityLot lot = generated[l];
-                lot.id = context.cityData.GetNextLotID();
-                context.cityData.lots.Add(lot);
+                if (lot == null) continue;
+                lot.id = data.GetNextLotID();
+                lot.blockID = block.id;
+                data.lots.Add(lot);
                 block.lotIDs.Add(lot.id);
                 lotCount++;
             }
         }
 
-        EditorUtility.SetDirty(context.cityData);
-        SceneView.RepaintAll();
+        EditorUtility.SetDirty(data);
         return lotCount;
     }
 
@@ -208,53 +263,27 @@ public static class CityGenerationPipelineHost
 
     public static CityGenerationReport GenerateAllWithCurrentStepPlugins(CityGenerationContext context, CityPluginSettings settings)
     {
-        CityGenerationReport total = new CityGenerationReport { warnings = new List<string>() };
-
-        CityGenerationReport road = GenerateRoadNetwork(context.manager, context.config);
-        total.Merge(road);
-
-        if (!settings.runPlanarizationAfterRoadNetwork && settings.runPlanarizationInFullGeneration)
+        if (context == null || context.cityData == null)
         {
-            CityGenerationReport planarize = PlanarizeRoads(context.manager, context.config);
-            total.Merge(planarize);
+            CityGenerationReport missing = new CityGenerationReport { warnings = new List<string>() };
+            missing.warnings.Add("CityData non assegnato.");
+            return missing;
         }
+        return ExecutePipeline(context, CreateDefaultSteps(settings));
+    }
 
-        if (context.cityData == null)
-        {
-            total.EnsureWarnings();
-            total.warnings.Add("CityData non assegnato.");
-            return total;
-        }
+    /// <summary>Pipeline standard con i plugin attivi per ogni categoria.</summary>
+    public static List<ICityPipelineStep> CreateDefaultSteps(CityPluginSettings settings)
+    {
+        return CityStandardPipeline.CreateSteps(
+            settings,
+            settings.runPlanarizationAfterRoadNetwork || settings.runPlanarizationInFullGeneration);
+    }
 
-        Undo.RecordObject(context.cityData, "Generate All: Clear Blocks");
-        foreach (CityBlock block in context.cityData.blocks)
-        {
-            if (block != null)
-            {
-                block.lotIDs.Clear();
-            }
-        }
-
-        context.cityData.blocks.Clear();
-        context.cityData.lots.Clear();
-        EditorUtility.SetDirty(context.cityData);
-
-        List<List<Vector3>> detected = DetectBlocks(context.manager, context.config);
-        for (int i = 0; i < detected.Count; i++)
-        {
-            context.manager.AddBlock(detected[i]);
-        }
-        total.blocksDetected += detected.Count;
-
-        CityGenerationReport zoning = AssignZoning(context.manager, context.config);
-        total.Merge(zoning);
-
-        int lots = GenerateLots(context.manager, context.config);
-        total.lotsGenerated += lots;
-
-        CityGenerationValidator.AppendWarnings(context.cityData, total);
-
-        return total;
+    /// <summary>Contesto con CityData, config e plugin di selezione attivi del manager.</summary>
+    public static CityGenerationContext CreateContext(CityManager manager, CityConfig processConfig)
+    {
+        return BuildContext(manager, processConfig);
     }
 
     private static CityGenerationContext BuildContext(CityManager manager, CityConfig processConfig)
@@ -323,6 +352,17 @@ public static class CityGenerationPipelineHost
     }
 }
 
+public enum CityElementKind { Node, Segment, Block, Lot }
+
+/// <summary>Problema di qualità con gli elementi coinvolti, per selezionarli nella Scene View.</summary>
+[System.Serializable]
+public class CityValidationIssue
+{
+    public string message;
+    public CityElementKind kind;
+    public List<int> ids = new List<int>();
+}
+
 /// <summary>Controlli di qualità aggregati eseguiti al termine della pipeline.</summary>
 public static class CityGenerationValidator
 {
@@ -330,58 +370,79 @@ public static class CityGenerationValidator
     {
         if (data == null) return;
         report.EnsureWarnings();
+        List<CityValidationIssue> issues = Collect(data);
+        for (int i = 0; i < issues.Count; i++) report.warnings.Add("Qualità: " + issues[i].message + ".");
+    }
+
+    public static List<CityValidationIssue> Collect(CityData data)
+    {
+        var issues = new List<CityValidationIssue>();
+        if (data == null) return issues;
+
         var nodes = new Dictionary<int, CityNode>(data.nodes.Count);
-        int isolated = 0;
+        var isolated = new List<int>();
         for (int i = 0; i < data.nodes.Count; i++)
         {
             CityNode node = data.nodes[i];
             if (node == null) continue;
             nodes[node.id] = node;
-            if (node.connectedSegmentIDs == null || node.connectedSegmentIDs.Count == 0) isolated++;
+            if (node.connectedSegmentIDs == null || node.connectedSegmentIDs.Count == 0) isolated.Add(node.id);
         }
 
-        int broken = 0;
-        int tooShort = 0;
+        var broken = new List<int>();
+        var tooShort = new List<int>();
         for (int i = 0; i < data.segments.Count; i++)
         {
             CitySegment segment = data.segments[i];
+            if (segment == null) continue;
             CityNode a;
             CityNode b;
-            if (segment == null || !nodes.TryGetValue(segment.nodeA_ID, out a) ||
-                !nodes.TryGetValue(segment.nodeB_ID, out b))
+            if (!nodes.TryGetValue(segment.nodeA_ID, out a) || !nodes.TryGetValue(segment.nodeB_ID, out b))
             {
-                broken++;
+                broken.Add(segment.id);
                 continue;
             }
             float dx = a.position.x - b.position.x;
             float dz = a.position.z - b.position.z;
-            if (dx * dx + dz * dz < 0.25f) tooShort++;
+            if (dx * dx + dz * dz < 0.25f) tooShort.Add(segment.id);
         }
 
-        int invalidBlocks = 0;
-        int unzoned = 0;
+        var invalidBlocks = new List<int>();
+        var unzoned = new List<int>();
+        var emptyBlocks = new List<int>();
         for (int i = 0; i < data.blocks.Count; i++)
         {
             CityBlock block = data.blocks[i];
-            if (block == null || block.vertices == null || block.vertices.Count < 3 ||
-                Mathf.Abs(SignedArea(block.vertices)) < 1f || HasSelfIntersection(block.vertices)) invalidBlocks++;
-            else if (block.zoning == null) unzoned++;
+            if (block == null) continue;
+            if (block.vertices == null || block.vertices.Count < 3 ||
+                Mathf.Abs(SignedArea(block.vertices)) < 1f || HasSelfIntersection(block.vertices)) invalidBlocks.Add(block.id);
+            else if (block.zoning == null) unzoned.Add(block.id);
+            else if (data.lots.Count > 0 && (block.lotIDs == null || block.lotIDs.Count == 0)) emptyBlocks.Add(block.id);
         }
 
-        int invalidLots = 0;
+        var invalidLots = new List<int>();
         for (int i = 0; i < data.lots.Count; i++)
         {
             CityLot lot = data.lots[i];
-            if (lot == null || lot.vertices == null || lot.vertices.Count < 3 ||
-                Mathf.Abs(SignedArea(lot.vertices)) < 0.1f) invalidLots++;
+            if (lot == null) continue;
+            if (lot.vertices == null || lot.vertices.Count < 3 || Mathf.Abs(SignedArea(lot.vertices)) < 0.1f)
+                invalidLots.Add(lot.id);
         }
 
-        if (isolated > 0) report.warnings.Add($"Qualità: {isolated} nodi isolati.");
-        if (broken > 0) report.warnings.Add($"Qualità: {broken} segmenti con endpoint non valido.");
-        if (tooShort > 0) report.warnings.Add($"Qualità: {tooShort} segmenti più corti di 0,5 m.");
-        if (invalidBlocks > 0) report.warnings.Add($"Qualità: {invalidBlocks} blocchi degeneri o auto-intersecanti.");
-        if (unzoned > 0) report.warnings.Add($"Qualità: {unzoned} blocchi senza zoning.");
-        if (invalidLots > 0) report.warnings.Add($"Qualità: {invalidLots} lotti degeneri.");
+        Add(issues, isolated, CityElementKind.Node, "{0} nodi isolati");
+        Add(issues, broken, CityElementKind.Segment, "{0} segmenti con endpoint non valido");
+        Add(issues, tooShort, CityElementKind.Segment, "{0} segmenti più corti di 0,5 m");
+        Add(issues, invalidBlocks, CityElementKind.Block, "{0} blocchi degeneri o auto-intersecanti");
+        Add(issues, unzoned, CityElementKind.Block, "{0} blocchi senza zoning");
+        Add(issues, emptyBlocks, CityElementKind.Block, "{0} blocchi con zoning ma senza lotti");
+        Add(issues, invalidLots, CityElementKind.Lot, "{0} lotti degeneri");
+        return issues;
+    }
+
+    private static void Add(List<CityValidationIssue> issues, List<int> ids, CityElementKind kind, string format)
+    {
+        if (ids.Count == 0) return;
+        issues.Add(new CityValidationIssue { message = string.Format(format, ids.Count), kind = kind, ids = ids });
     }
 
     private static float SignedArea(IReadOnlyList<Vector3> polygon)

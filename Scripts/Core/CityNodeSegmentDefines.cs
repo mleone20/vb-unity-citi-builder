@@ -24,6 +24,18 @@ public class ZoneType : ScriptableObject
     [Header("Layout blocchi")]
     public BlockLayoutProfile blockLayoutProfile;
 
+    [Header("Spazio aperto")]
+    [Tooltip("Se impostato (es. \"park\"), gli isolati di questa zona non hanno lotti: tutta l'area edificabile diventa uno spazio aperto di questo tipo, riempito dall'Open Space Set.")]
+    public string openSpaceTypeId = "";
+
+    public bool IsOpenSpace => !string.IsNullOrWhiteSpace(openSpaceTypeId);
+
+    [Header("Edifici modulari")]
+    [Tooltip("Kit di moduli: gli edifici vengono composti impilando piani fino all'altezza obiettivo del lotto.")]
+    public ModularBuildingKit modularKit;
+    [Tooltip("Quota di lotti modulari quando la zona ha anche prefab interi (1 = solo modulari).")]
+    [Range(0f, 1f)] public float modularShare = 1f;
+
     private void OnValidate()
     {
         EnsurePrefabEntries();
@@ -65,6 +77,19 @@ public class ZoneType : ScriptableObject
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Prefab utilizzabili dal layout dei lotti: probabilità maggiore di zero e
+    /// componente CityBuilderPrefab presente. È l'unica fonte per generatore,
+    /// spawner e renderer, così gli indici legacy restano coerenti.
+    /// </summary>
+    public List<ZonePrefabSpawnEntry> GetLayoutPrefabEntries()
+    {
+        List<ZonePrefabSpawnEntry> entries = GetValidPrefabEntries();
+        entries.RemoveAll(entry =>
+            entry.prefab.GetComponent<BSCCityBuilder.Components.CityBuilderPrefab>() == null);
+        return entries;
     }
 
     public bool ContainsPrefab(GameObject prefab)
@@ -139,6 +164,28 @@ public class ZoneType : ScriptableObject
     }
 }
 
+/// <summary>
+/// Centro di densità: al centro le fasce e le altezze valgono come <see cref="peak01"/>
+/// (0 = centro città), e tornano normali a distanza <see cref="radius"/>.
+/// </summary>
+[System.Serializable]
+public struct CityDensityCenter
+{
+    public string label;
+    public Vector3 position;
+    [Min(1f)] public float radius;
+    [Range(0f, 1f)] public float peak01;
+
+    /// <summary>Distanza "equivalente" dal centro città, 0..1 (1 = fuori dal raggio).</summary>
+    public float Evaluate(Vector3 point)
+    {
+        float dx = point.x - position.x;
+        float dz = point.z - position.z;
+        float t = Mathf.Clamp01(Mathf.Sqrt(dx * dx + dz * dz) / Mathf.Max(1f, radius));
+        return Mathf.Lerp(peak01, 1f, t);
+    }
+}
+
 [System.Serializable]
 public class ZonePrefabSpawnEntry
 {
@@ -186,9 +233,6 @@ public class CityRoundaboutSettings
     }
 }
 
-/// <summary>
-/// Orientamento del blocco: interno (edifici dentro il blocco), esterno (fuori dalla strada) o sparso (random nel blocco)
-/// </summary>
 /// <summary>
 /// Nodo di una strada (vertice del grafo stradale)
 /// </summary>
@@ -271,9 +315,68 @@ public class CityBlock
     public BlockLayoutProfile layoutProfileOverride;
     public List<CityBlockLayoutArea> generatedLayoutAreas = new List<CityBlockLayoutArea>();
 
+    [Tooltip("Area edificabile: il blocco arretrato della carreggiata di ogni strada. " +
+             "Calcolata a ogni generazione dei lotti; vuota se non calcolabile.")]
+    public List<Vector3> buildableVertices = new List<Vector3>();
+
+    [Tooltip("Variante del layout dei lotti. 0 = variante base; cambiarla rigenera il blocco con un altro seed.")]
+    public int seedOffset;
+
+    [Tooltip("Un blocco bloccato conserva lotti e zoning: la rigenerazione di zoning e lotti lo salta.")]
+    public bool layoutLocked;
+
+    /// <summary>Dimensione della cella usata per riconoscere lo stesso blocco tra due rilevamenti.</summary>
+    public const float StableKeyCellSize = 1f;
+
     public CityBlock(int id)
     {
         this.id = id;
+    }
+
+    /// <summary>
+    /// Chiave che identifica il blocco per la sua posizione, indipendente da ID,
+    /// ordine nella lista, vertice iniziale e vertici collineari aggiunti (usa il
+    /// baricentro dell'area, non la media dei vertici). Un blocco rilevato di
+    /// nuovo con la stessa forma ottiene la stessa chiave.
+    /// </summary>
+    public Vector2Int GetStableKey()
+    {
+        Vector3 centroid = GetAreaCentroid();
+        return new Vector2Int(
+            Mathf.RoundToInt(centroid.x / StableKeyCellSize),
+            Mathf.RoundToInt(centroid.z / StableKeyCellSize));
+    }
+
+    /// <summary>
+    /// Seed del layout: dipende dal seed della città, dalla posizione del blocco
+    /// e dalla variante, mai dall'ordine dei blocchi nella lista.
+    /// </summary>
+    public int GetLayoutSeed(int citySeed)
+    {
+        Vector2Int key = GetStableKey();
+        return CitySeed.Hash(citySeed, key.x, key.y, seedOffset);
+    }
+
+    /// <summary>Baricentro dell'area in XZ; ricade sulla media dei vertici per poligoni degeneri.</summary>
+    public Vector3 GetAreaCentroid()
+    {
+        if (vertices == null || vertices.Count == 0) return Vector3.zero;
+        // Coordinate relative al primo vertice per limitare l'errore numerico.
+        Vector3 origin = vertices[0];
+        float area2 = 0f;
+        float cx = 0f;
+        float cz = 0f;
+        for (int i = 0; i < vertices.Count; i++)
+        {
+            Vector3 a = vertices[i] - origin;
+            Vector3 b = vertices[(i + 1) % vertices.Count] - origin;
+            float cross = a.x * b.z - b.x * a.z;
+            area2 += cross;
+            cx += (a.x + b.x) * cross;
+            cz += (a.z + b.z) * cross;
+        }
+        if (Mathf.Abs(area2) < 0.0001f) return GetCenter();
+        return origin + new Vector3(cx / (3f * area2), GetCenter().y - origin.y, cz / (3f * area2));
     }
 
     public float GetArea()
@@ -329,21 +432,57 @@ public class CityLot
     public Vector3 buildingCenter;
     public float buildingHeight = 5.0f;
     
+    // Altezza calcolata dal modello delle altezze (0 = non calcolata). buildingHeight
+    // è l'altezza effettiva: quella del prefab assegnato, se nota.
+    public float targetHeight;
+
+    // Pendenza del terreno sotto l'impronta (gradi), 0 se non misurata.
+    public float groundSlopeDegrees;
+
+    // Particella catastale: la porzione di blocco assegnata al lotto (forma libera).
+    // Vuota per i layout che producono solo l'impronta dell'edificio.
+    public List<Vector3> parcelVertices = new List<Vector3>();
+
     // Proprietà per lotti variabili
     public float sizeFactor = 1.0f;  // Moltiplicatore dimensione (0.6 = piccolo, 1.4 = grande)
     public float lotGap = 0.05f;     // Gap specifico per questo lotto
 
-    // Indice del prefab assegnato in fase di generazione (-1 = non assegnato, usa PickPrefab fallback).
+    // Prefab scelto in fase di generazione. Ha la precedenza sull'indice, che
+    // resta solo per compatibilità con i dati generati prima di questo campo.
+    public GameObject assignedPrefab;
+
+    // Indice legacy nella lista ZoneType.GetLayoutPrefabEntries() (-1 = non assegnato).
     public int assignedPrefabIndex = -1;
 
     // Rotazione world del prefab assegnato, calcolata in fase di generazione lotto.
     public Quaternion assignedSpawnRotation = Quaternion.identity;
     public bool hasAssignedSpawnRotation = false;
 
+    // Edificio modulare: se il kit è assegnato il lotto non usa un prefab. L'impronta è
+    // modularFrontModules × modularDepthModules moduli, centrata in buildingCenter e orientata
+    // con assignedSpawnRotation (forward = dal fronte su strada verso l'interno dell'isolato).
+    public ModularBuildingKit modularKit;
+    public int modularFrontModules;
+    public int modularDepthModules;
+
+    public bool IsModular => modularKit != null && modularFrontModules > 0 && modularDepthModules > 0;
+
     public CityLot(int id, int blockID)
     {
         this.id = id;
         this.blockID = blockID;
+    }
+
+    /// <summary>
+    /// Restituisce il prefab del lotto. Usa il riferimento salvato; per i dati
+    /// legacy ricade sull'indice nella lista dei prefab della zona.
+    /// </summary>
+    public GameObject ResolveAssignedPrefab(ZoneType zone)
+    {
+        if (assignedPrefab != null) return assignedPrefab;
+        if (zone == null || assignedPrefabIndex < 0) return null;
+        List<ZonePrefabSpawnEntry> entries = zone.GetLayoutPrefabEntries();
+        return assignedPrefabIndex < entries.Count ? entries[assignedPrefabIndex].prefab : null;
     }
 
     public Vector3 GetCenter()

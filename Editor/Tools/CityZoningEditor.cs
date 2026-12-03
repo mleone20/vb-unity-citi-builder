@@ -147,6 +147,9 @@ public static class CityZoningEditor
                     EditorGUILayout.LabelField($"  (usa globale: {cityData.gapMinimum:F2} – {cityData.gapMaximum:F2})", EditorStyles.miniLabel);
 
                 EditorGUILayout.Space();
+                DrawBlockVariantControls(manager, cityData, selectedBlock);
+
+                EditorGUILayout.Space();
 
                 // Selettore zoning
                 EditorGUILayout.LabelField("Destinazione d'uso:", EditorStyles.label);
@@ -191,6 +194,60 @@ public static class CityZoningEditor
                 EditorGUILayout.LabelField($"Lotti in questo blocco: {selectedBlock.lotIDs.Count}");
             }
         }
+    }
+
+    /// <summary>
+    /// Variante del layout, rigenerazione e blocco del singolo isolato.
+    /// </summary>
+    private static void DrawBlockVariantControls(CityManager manager, CityData cityData, CityBlock block)
+    {
+        EditorGUILayout.LabelField("Layout del blocco", EditorStyles.boldLabel);
+        Vector2Int key = block.GetStableKey();
+        EditorGUILayout.LabelField(
+            $"Variante {block.seedOffset}  ·  seed {block.GetLayoutSeed(cityData.lotLayoutSeed)}  ·  posizione ({key.x}, {key.y})",
+            EditorStyles.miniLabel);
+
+        using (new EditorGUI.DisabledScope(block.layoutLocked))
+        {
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button(new GUIContent("◀", "Variante precedente"), GUILayout.Width(28f)))
+            {
+                ChangeVariantAndRegenerate(manager, block, -1);
+            }
+            if (GUILayout.Button(new GUIContent("Nuova variante ▶", "Rigenera i lotti di questo blocco con un altro seed")))
+            {
+                ChangeVariantAndRegenerate(manager, block, +1);
+            }
+            if (GUILayout.Button(new GUIContent("Rigenera", "Rigenera i lotti con la variante corrente"), GUILayout.Width(80f)))
+            {
+                RegenerateBlock(manager, block);
+            }
+            EditorGUILayout.EndHorizontal();
+        }
+
+        bool locked = EditorGUILayout.ToggleLeft(
+            new GUIContent("Blocca blocco",
+                "Zoning e lotti di questo blocco non vengono toccati dalla rigenerazione generale. " +
+                "Restano anche dopo un nuovo rilevamento dei blocchi, se il blocco non cambia posizione."),
+            block.layoutLocked);
+        if (locked != block.layoutLocked)
+        {
+            manager.SetBlockLocked(block.id, locked);
+        }
+    }
+
+    private static void ChangeVariantAndRegenerate(CityManager manager, CityBlock block, int delta)
+    {
+        if (manager.StepBlockSeedOffset(block.id, delta))
+        {
+            RegenerateBlock(manager, block);
+        }
+    }
+
+    private static void RegenerateBlock(CityManager manager, CityBlock block)
+    {
+        BSCCityBuilder.Editor.Plugins.CityGenerationPipelineHost.GenerateLotsForBlock(
+            manager, manager.GetCityConfig(), block.id);
     }
 
     public static void DrawZoningStats(CityData cityData)

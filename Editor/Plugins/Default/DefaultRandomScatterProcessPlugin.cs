@@ -96,11 +96,10 @@ public class DefaultRandomScatterProcessPlugin : ICityProcessPlugin, ICityProces
                     Mathf.Lerp(0.03f, 0.25f, cfg.nodeCount > 0 ? (float)i / cfg.nodeCount : 1f),
                     "Creazione nodi: " + (i + 1) + " di " + cfg.nodeCount);
             }
-            Vector2 p = UnityEngine.Random.insideUnitCircle;
             // Usa RNG deterministico locale invece dello stato globale di UnityEngine.Random.
             float angle = (float)(rng.NextDouble() * Math.PI * 2.0);
             float dist = Mathf.Sqrt((float)rng.NextDouble()) * cfg.radius;
-            p = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * dist;
+            Vector2 p = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * dist;
 
             Vector3 pos = cfg.centerWorldPosition + new Vector3(p.x, 0f, p.y);
             CityNode node = context.manager.AddNode(pos);

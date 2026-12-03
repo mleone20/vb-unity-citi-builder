@@ -32,7 +32,24 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         }
 
         CityGenerationProgress.Report(0.08f, "Creazione del centro città...");
-        GenerateRoadNetworkGrid(context.manager, config, ref report);
+        currentTerrain = new RoadTerrainContext
+        {
+            data = cityData,
+            sceneSampler = CityTerrain.GetSceneSampler(),
+            sampler = CityTerrain.GetSampler(cityData)
+        };
+        try
+        {
+            if (config.roadLayout == AmericanRoadLayout.Growth)
+                GenerateRoadNetworkGrowth(context.manager, config, cityData, ref report);
+            else
+                GenerateRoadNetworkGrid(context.manager, config, ref report);
+            currentTerrain.AppendWarnings(ref report);
+        }
+        finally
+        {
+            currentTerrain = null;
+        }
         int removedOrphans = RemoveOrphanNodes(cityData);
         if (removedOrphans > 0) context.manager.InvalidateBulkNodeSpatialIndex();
         report.nodesCreated = Mathf.Max(0, report.nodesCreated - removedOrphans);
@@ -45,11 +62,11 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
     private static CityNode GetOrCreateNode(CityManager manager, Vector3 position, float mergeThreshold, ref CityGenerationReport report)
     {
         CityData data = manager != null ? manager.GetCityData() : null;
-        if (data != null && data.alignNodesToTerrain && Terrain.activeTerrain != null)
+        ICityTerrainSampler scene = currentTerrain != null ? currentTerrain.sceneSampler : CityTerrain.GetSceneSampler();
+        if (data != null && data.alignNodesToTerrain && scene != null &&
+            scene.TryGetHeight(position.x, position.z, out float terrainHeight))
         {
-            Terrain terrain = Terrain.activeTerrain;
-            Vector3 terrainPosition = terrain.transform.position;
-            position.y = terrain.SampleHeight(position) + terrainPosition.y + data.nodeTerrainYOffset;
+            position.y = terrainHeight + data.nodeTerrainYOffset;
         }
         CityNode existing = manager.FindNearestNode(position, mergeThreshold);
         if (existing != null)
@@ -66,6 +83,75 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         return node;
     }
 
+    /// <summary>Terreno e contatori della generazione in corso.</summary>
+    private sealed class RoadTerrainContext
+    {
+        public CityData data;
+        public ICityTerrainSampler sceneSampler;
+        public ICityTerrainSampler sampler;
+        public int droppedSteep;
+        public int droppedWater;
+        public int steepMain;
+        public float steepestMain;
+
+        public void AppendWarnings(ref CityGenerationReport report)
+        {
+            if (sampler == null) return;
+            report.EnsureWarnings();
+            if (droppedSteep > 0)
+                report.warnings.Add($"Terreno: {droppedSteep} tratti di strade locali o vicoli non costruiti " +
+                                    $"(pendenza oltre {data.maxLocalRoadGradeDegrees:F0}°).");
+            if (droppedWater > 0)
+                report.warnings.Add($"Terreno: {droppedWater} tratti non costruiti perché sull'acqua.");
+            if (steepMain > 0)
+                report.warnings.Add($"Terreno: {steepMain} tratti di strade principali oltre {data.maxMainRoadGradeDegrees:F0}° " +
+                                    $"(massimo {steepestMain:F0}°).");
+        }
+    }
+
+    [System.ThreadStatic] private static RoadTerrainContext currentTerrain;
+
+    /// <summary>
+    /// Collega due nodi tenendo conto del terreno: strade locali e vicoli non
+    /// vengono costruiti oltre la pendenza massima o sull'acqua (le vie lungo le
+    /// curve di livello restano, quelle in salita spariscono); le strade
+    /// principali restano per la connettività e vengono segnalate, le autostrade
+    /// attraversano l'acqua come ponti.
+    /// </summary>
+    private static void Connect(CityManager manager, CityNode a, CityNode b, RoadProfile profile, bool minor, ref CityGenerationReport report)
+    {
+        if (a == null || b == null || a.id == b.id) return;
+        RoadTerrainContext terrain = currentTerrain;
+        if (terrain != null && terrain.sampler != null)
+        {
+            bool water = CityTerrain.CrossesWater(terrain.data, terrain.sampler, a.position, b.position);
+            bool highway = profile != null && profile.hierarchyLevel == RoadHierarchyLevel.Highway;
+            if (water && !highway)
+            {
+                terrain.droppedWater++;
+                return;
+            }
+            float grade = CityTerrain.MaxGradeDegrees(terrain.sampler, a.position, b.position);
+            if (minor && grade > terrain.data.maxLocalRoadGradeDegrees)
+            {
+                terrain.droppedSteep++;
+                return;
+            }
+            if (!minor && grade > terrain.data.maxMainRoadGradeDegrees)
+            {
+                terrain.steepMain++;
+                terrain.steepestMain = Mathf.Max(terrain.steepestMain, grade);
+            }
+        }
+
+        CitySegment seg = manager.AddSegment(a.id, b.id);
+        if (seg != null)
+        {
+            ApplyProfile(seg, profile);
+            report.segmentsCreated++;
+        }
+    }
+
     private static void ApplyProfile(CitySegment segment, RoadProfile profile)
     {
         if (segment == null || profile == null)
@@ -75,6 +161,62 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
         segment.roadProfile = profile;
         segment.width = profile.roadWidth;
+    }
+
+    /// <summary>
+    /// Rete a crescita: il grafo viene calcolato da CityRoadGrowth (che gestisce
+    /// già pendenze e acqua) e poi scritto nel CityData con i profili della config.
+    /// </summary>
+    private static void GenerateRoadNetworkGrowth(CityManager manager, AmericanCityConfig config, CityData data, ref CityGenerationReport report)
+    {
+        CityGenerationProgress.Report(0.2f, "Crescita della rete stradale...");
+        CityRoadGrowthSettings settings = config.CreateGrowthSettings();
+        settings.maxLocalGradeDegrees = data.maxLocalRoadGradeDegrees;
+        settings.maxMainGradeDegrees = data.maxMainRoadGradeDegrees;
+        RoadTerrainContext terrain = currentTerrain;
+        CityRoadGrowthResult growth = CityRoadGrowth.Generate(
+            settings, config.BuildDensityCenters(), terrain != null ? terrain.sampler : null, data);
+
+        CityGenerationProgress.Report(0.7f, "Scrittura della rete stradale...");
+        float merge = Mathf.Max(0.1f, config.mergeThreshold);
+        var nodes = new CityNode[growth.nodes.Count];
+        for (int i = 0; i < nodes.Length; i++)
+            nodes[i] = GetOrCreateNode(manager, growth.nodes[i], merge, ref report);
+
+        for (int i = 0; i < growth.edges.Count; i++)
+        {
+            CityRoadGrowthResult.Edge edge = growth.edges[i];
+            CityNode a = nodes[edge.a], b = nodes[edge.b];
+            if (a == null || b == null || a.id == b.id) continue;
+            CitySegment segment = manager.AddSegment(a.id, b.id);
+            if (segment == null) continue;
+            ApplyProfile(segment, GetGrowthProfile(config, edge.level));
+            report.segmentsCreated++;
+        }
+
+        if (terrain != null)
+        {
+            terrain.droppedSteep += growth.droppedSteep;
+            terrain.droppedWater += growth.droppedWater;
+            terrain.steepMain += growth.steepMain;
+            terrain.steepestMain = Mathf.Max(terrain.steepestMain, growth.steepestMain);
+        }
+        if (growth.reachedSegmentLimit)
+        {
+            report.EnsureWarnings();
+            report.warnings.Add($"Rete a crescita: raggiunto il limite di {settings.tuning.maxSegments} tratti.");
+        }
+        CityGenerationProgress.Report(0.95f, "Finalizzazione della rete stradale...");
+    }
+
+    private static RoadProfile GetGrowthProfile(AmericanCityConfig config, CityRoadGrowthLevel level)
+    {
+        switch (level)
+        {
+            case CityRoadGrowthLevel.Highway: return config.highwayProfile;
+            case CityRoadGrowthLevel.Major: return config.majorGridProfile;
+            default: return config.localStreetProfile;
+        }
     }
 
     private static void GenerateRoadNetworkGrid(CityManager manager, AmericanCityConfig config, ref CityGenerationReport report)
@@ -97,7 +239,8 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         float localCap = Mathf.Min(capRadius, config.localStreetMaxRadius);
         bool localEnabled = localCap > 0f &&
             config.localStreetSpacing > 0f &&
-            config.localStreetSpacing < config.majorGridSpacing * 0.95f;
+            (config.LocalSpacingX < config.MajorSpacingX * 0.95f ||
+             config.LocalSpacingZ < config.MajorSpacingZ * 0.95f);
 
         if (localEnabled)
         {
@@ -109,13 +252,19 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
     private static void GenerateHighways(CityManager manager, AmericanCityConfig config, CityNode centerNode, Vector3 p0, float capRadius, float merge, ref CityGenerationReport report)
     {
-        int hwCount = Mathf.Clamp(config.highwayCount, 1, 4);
-        float step = Mathf.Max(50f, config.majorGridSpacing);
+        int hwCount = Mathf.Clamp(config.highwayCount, 0, 4);
         RoadProfile profile = config.highwayProfile;
 
         for (int i = 0; i < hwCount; i++)
         {
-            float angleDeg = config.gridRotationDegrees + i * (180f / hwCount);
+            float localDeg = i * (180f / hwCount);
+            // Lungo gli assi il passo coincide con la cella principale, così i nodi
+            // dell'autostrada cadono sugli incroci della griglia anche con celle rettangolari.
+            float localRad = localDeg * Mathf.Deg2Rad;
+            float step = Mathf.Abs(Mathf.Cos(localRad)) > 0.99f ? config.MajorSpacingZ
+                : Mathf.Abs(Mathf.Sin(localRad)) > 0.99f ? config.MajorSpacingX
+                : (config.MajorSpacingX + config.MajorSpacingZ) * 0.5f;
+            float angleDeg = config.gridRotationDegrees + localDeg;
             float rad = angleDeg * Mathf.Deg2Rad;
             Vector3 dirA = new Vector3(Mathf.Sin(rad), 0f, Mathf.Cos(rad)).normalized;
 
@@ -138,12 +287,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                 break;
             }
 
-            CitySegment seg = manager.AddSegment(prevNode.id, node.id);
-            if (seg != null)
-            {
-                ApplyProfile(seg, profile);
-                report.segmentsCreated++;
-            }
+            Connect(manager, prevNode, node, profile, false, ref report);
 
             prevNode = node;
             dist += step;
@@ -152,16 +296,18 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
     private static void GenerateMajorGrid(CityManager manager, AmericanCityConfig config, Vector3 p0, float capRadius, float merge, ref CityGenerationReport report)
     {
-        float spacing = Mathf.Max(50f, config.majorGridSpacing);
+        float spacingX = config.MajorSpacingX;
+        float spacingZ = config.MajorSpacingZ;
         RoadProfile profile = config.majorGridProfile;
-        int halfSteps = Mathf.CeilToInt(capRadius / spacing);
+        int halfStepsX = Mathf.CeilToInt(capRadius / spacingX);
+        int halfStepsZ = Mathf.CeilToInt(capRadius / spacingZ);
         var gridNodes = new Dictionary<(int, int), CityNode>();
 
-        for (int ix = -halfSteps; ix <= halfSteps; ix++)
+        for (int ix = -halfStepsX; ix <= halfStepsX; ix++)
         {
-            for (int iz = -halfSteps; iz <= halfSteps; iz++)
+            for (int iz = -halfStepsZ; iz <= halfStepsZ; iz++)
             {
-                Vector3 world = ToWorldGrid(config, p0, ix * spacing, iz * spacing);
+                Vector3 world = ToWorldGrid(config, p0, ix * spacingX, iz * spacingZ);
                 float x = world.x;
                 float z = world.z;
 
@@ -178,39 +324,29 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
             }
         }
 
-        for (int iz = -halfSteps; iz <= halfSteps; iz++)
+        for (int iz = -halfStepsZ; iz <= halfStepsZ; iz++)
         {
-            for (int ix = -halfSteps; ix < halfSteps; ix++)
+            for (int ix = -halfStepsX; ix < halfStepsX; ix++)
             {
                 if (!gridNodes.TryGetValue((ix, iz), out CityNode a) || !gridNodes.TryGetValue((ix + 1, iz), out CityNode b))
                 {
                     continue;
                 }
 
-                CitySegment seg = manager.AddSegment(a.id, b.id);
-                if (seg != null)
-                {
-                    ApplyProfile(seg, profile);
-                    report.segmentsCreated++;
-                }
+                Connect(manager, a, b, profile, false, ref report);
             }
         }
 
-        for (int ix = -halfSteps; ix <= halfSteps; ix++)
+        for (int ix = -halfStepsX; ix <= halfStepsX; ix++)
         {
-            for (int iz = -halfSteps; iz < halfSteps; iz++)
+            for (int iz = -halfStepsZ; iz < halfStepsZ; iz++)
             {
                 if (!gridNodes.TryGetValue((ix, iz), out CityNode a) || !gridNodes.TryGetValue((ix, iz + 1), out CityNode b))
                 {
                     continue;
                 }
 
-                CitySegment seg = manager.AddSegment(a.id, b.id);
-                if (seg != null)
-                {
-                    ApplyProfile(seg, profile);
-                    report.segmentsCreated++;
-                }
+                Connect(manager, a, b, profile, false, ref report);
             }
         }
     }
@@ -236,18 +372,23 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
     private static void GenerateLocalStreets(CityManager manager, AmericanCityConfig config, Vector3 p0, float localCap, float merge, ref CityGenerationReport report)
     {
-        float majorSpacing = Mathf.Max(50f, config.majorGridSpacing);
-        float localSpacing = Mathf.Max(20f, config.localStreetSpacing);
+        float majorX = config.MajorSpacingX;
+        float majorZ = config.MajorSpacingZ;
+        float localX = config.LocalSpacingX;
+        float localZ = config.LocalSpacingZ;
         float variation = Mathf.Clamp01(config.blockSizeVariation);
         RoadProfile profile = config.localStreetProfile;
-        int halfMajorSteps = Mathf.CeilToInt(localCap / majorSpacing);
+        // Le strade a X costante corrono lungo Z: sono le "avenue".
+        RoadProfile avenueProfile = config.localAvenueProfile != null ? config.localAvenueProfile : profile;
+        int halfMajorStepsX = Mathf.CeilToInt(localCap / majorX);
+        int halfMajorStepsZ = Mathf.CeilToInt(localCap / majorZ);
 
-        for (int cx = -halfMajorSteps; cx < halfMajorSteps; cx++)
+        for (int cx = -halfMajorStepsX; cx < halfMajorStepsX; cx++)
         {
-            for (int cz = -halfMajorSteps; cz < halfMajorSteps; cz++)
+            for (int cz = -halfMajorStepsZ; cz < halfMajorStepsZ; cz++)
             {
                 Vector3 cellCenter = ToWorldGrid(
-                    config, p0, (cx + 0.5f) * majorSpacing, (cz + 0.5f) * majorSpacing);
+                    config, p0, (cx + 0.5f) * majorX, (cz + 0.5f) * majorZ);
                 float ccx = cellCenter.x;
                 float ccz = cellCenter.z;
                 if ((ccx - p0.x) * (ccx - p0.x) + (ccz - p0.z) * (ccz - p0.z) > localCap * localCap)
@@ -262,17 +403,16 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                     config.centerStreetSpacingScale,
                     config.edgeStreetSpacingScale,
                     Mathf.SmoothStep(0f, 1f, radial01));
-                float adaptiveSpacing = localSpacing * densityScale;
-                int stepsX = Mathf.Max(2, Mathf.RoundToInt(majorSpacing / adaptiveSpacing));
-                int stepsZ = Mathf.Max(2, Mathf.RoundToInt(majorSpacing / adaptiveSpacing));
+                int stepsX = Mathf.Max(2, Mathf.RoundToInt(majorX / (localX * densityScale)));
+                int stepsZ = Mathf.Max(2, Mathf.RoundToInt(majorZ / (localZ * densityScale)));
                 if (stepsX < 2 && stepsZ < 2)
                 {
                     continue;
                 }
 
                 var rng = new System.Random(config.randomSeed ^ (cx * 73856093) ^ (cz * 19349663));
-                float[] xPos = GetJitteredPositions(stepsX, majorSpacing, majorSpacing / stepsX, variation, rng);
-                float[] zPos = GetJitteredPositions(stepsZ, majorSpacing, majorSpacing / stepsZ, variation, rng);
+                float[] xPos = GetJitteredPositions(stepsX, majorX, majorX / stepsX, variation, rng);
+                float[] zPos = GetJitteredPositions(stepsZ, majorZ, majorZ / stepsZ, variation, rng);
 
                 var localNodes = new Dictionary<(int, int), CityNode>();
                 for (int lx = 0; lx <= stepsX; lx++)
@@ -281,8 +421,8 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                     {
                         Vector3 world = ToWorldGrid(
                             config, p0,
-                            cx * majorSpacing + xPos[lx],
-                            cz * majorSpacing + zPos[lz]);
+                            cx * majorX + xPos[lx],
+                            cz * majorZ + zPos[lz]);
                         CityNode node = GetOrCreateNode(manager, world, merge, ref report);
                         if (node != null)
                         {
@@ -301,12 +441,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                             continue;
                         }
 
-                        CitySegment seg = manager.AddSegment(a.id, b.id);
-                        if (seg != null)
-                        {
-                            ApplyProfile(seg, profile);
-                            report.segmentsCreated++;
-                        }
+                        Connect(manager, a, b, profile, true, ref report);
                     }
                 }
 
@@ -320,12 +455,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                             continue;
                         }
 
-                        CitySegment seg = manager.AddSegment(a.id, b.id);
-                        if (seg != null)
-                        {
-                            ApplyProfile(seg, profile);
-                            report.segmentsCreated++;
-                        }
+                        Connect(manager, a, b, avenueProfile, true, ref report);
                     }
                 }
 
@@ -342,8 +472,8 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                         {
                             Vector3 pos = ToWorldGrid(
                                 config, p0,
-                                cx * majorSpacing + xPos[lx],
-                                cz * majorSpacing + alleyZ);
+                                cx * majorX + xPos[lx],
+                                cz * majorZ + alleyZ);
                             CityNode node = GetOrCreateNode(manager, pos, merge, ref report);
                             if (node == null)
                             {
@@ -352,12 +482,7 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
 
                             if (prevAlley != null && prevAlley.id != node.id)
                             {
-                                CitySegment seg = manager.AddSegment(prevAlley.id, node.id);
-                                if (seg != null)
-                                {
-                                    ApplyProfile(seg, config.alleyProfile);
-                                    report.segmentsCreated++;
-                                }
+                                Connect(manager, prevAlley, node, config.alleyProfile, true, ref report);
                             }
 
                             prevAlley = node;

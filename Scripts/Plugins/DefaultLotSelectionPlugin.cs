@@ -24,10 +24,17 @@ public class DefaultLotSelectionPlugin : ILotSelectionPlugin
             return 0;
         }
 
+        // Pesi della zona, avvicinati all'altezza obiettivo del lotto se richiesto.
+        float influence = Mathf.Clamp01(context.heightInfluence);
+        var weights = new float[count];
         float totalWeight = 0f;
         for (int i = 0; i < count; i++)
         {
-            totalWeight += Mathf.Max(0f, candidates[i].weight);
+            float weight = Mathf.Max(0f, candidates[i].weight);
+            if (influence > 0f && context.targetHeight > 0f)
+                weight *= Mathf.Lerp(1f, CityBuildingHeights.HeightAffinity(candidates[i].height, context.targetHeight), influence);
+            weights[i] = weight;
+            totalWeight += weight;
         }
 
         if (totalWeight <= 0f)
@@ -42,7 +49,7 @@ public class DefaultLotSelectionPlugin : ILotSelectionPlugin
         float randomValue;
         if (deterministic)
         {
-            randomValue = GetDeterministic01(seed, context.blockIndex, context.edgeIndex, context.lotIndex, 0) * totalWeight;
+            randomValue = GetDeterministic01(seed, context.blockSeed, context.edgeIndex, context.lotIndex, 0) * totalWeight;
         }
         else
         {
@@ -53,7 +60,7 @@ public class DefaultLotSelectionPlugin : ILotSelectionPlugin
         float cumulative = 0f;
         for (int i = 0; i < count; i++)
         {
-            cumulative += Mathf.Max(0f, candidates[i].weight);
+            cumulative += weights[i];
             if (randomValue <= cumulative)
             {
                 selectedIndex = i;
@@ -61,12 +68,12 @@ public class DefaultLotSelectionPlugin : ILotSelectionPlugin
             }
         }
 
-        float selectedWeight = Mathf.Max(0f, candidates[selectedIndex].weight);
+        float selectedWeight = weights[selectedIndex];
         List<int> sameWeight = null;
 
         for (int i = 0; i < count; i++)
         {
-            if (Mathf.Approximately(Mathf.Max(0f, candidates[i].weight), selectedWeight))
+            if (Mathf.Approximately(weights[i], selectedWeight))
             {
                 if (sameWeight == null)
                 {
@@ -85,7 +92,7 @@ public class DefaultLotSelectionPlugin : ILotSelectionPlugin
         int tieIndex;
         if (deterministic)
         {
-            float tieRandom = GetDeterministic01(seed, context.blockIndex, context.edgeIndex, context.lotIndex, 1);
+            float tieRandom = GetDeterministic01(seed, context.blockSeed, context.edgeIndex, context.lotIndex, 1);
             tieIndex = Mathf.FloorToInt(tieRandom * sameWeight.Count);
         }
         else

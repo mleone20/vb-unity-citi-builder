@@ -482,16 +482,6 @@ public static class CityRenderer
         return selected ? width + 3f : width;
     }
 
-    private static Color EnhanceRoadColor(Color color)
-    {
-        Color.RGBToHSV(color, out float hue, out float saturation, out float value);
-        saturation = Mathf.Clamp01(Mathf.Max(0.38f, saturation * 1.2f));
-        value = Mathf.Clamp(value * 1.15f, 0.48f, 1f);
-        Color enhanced = Color.HSVToRGB(hue, saturation, value);
-        enhanced.a = 1f;
-        return enhanced;
-    }
-
     private static void DrawRoadDirectionIndicator(
         Vector3[] points,
         Color color,
@@ -652,8 +642,12 @@ public static class CityRenderer
         Color blockColor = cityData.GetZoneColor(block.zoning);
         Color outlineColor = new Color(0, 0, 0, 0.5f);
 
-        // Poligono inset (senza area stradale) usato per fill e outline quando selezionato
-        List<Vector3> insetVerts = isSelected ? ComputeInsetPolygon(block.vertices, cityData) : null;
+        // Area edificabile calcolata in generazione (arretramento per lato); per i
+        // blocchi ancora senza lotti ricade sull'inset approssimato.
+        bool hasBuildable = block.buildableVertices != null && block.buildableVertices.Count >= 3;
+        List<Vector3> insetVerts = isSelected
+            ? (hasBuildable ? block.buildableVertices : ComputeInsetPolygon(block.vertices, cityData))
+            : null;
 
         if (isSelected)
         {
@@ -689,6 +683,15 @@ public static class CityRenderer
         if (showExtraDetails)
         {
             DrawFilledPolygon2D(block.vertices, blockColor * 0.4f);
+            if (!isSelected && hasBuildable)
+            {
+                Gizmos.color = new Color(blockColor.r, blockColor.g, blockColor.b, 0.45f);
+                for (int i = 0; i < block.buildableVertices.Count; i++)
+                {
+                    Gizmos.DrawLine(block.buildableVertices[i],
+                        block.buildableVertices[(i + 1) % block.buildableVertices.Count]);
+                }
+            }
             DrawBlockOpenSpaces(block);
         }
 
@@ -851,6 +854,24 @@ public static class CityRenderer
         Color buildingColor = block.zoning != null ? block.zoning.zoneColor : Color.white;
         float height = lot.buildingHeight;
 
+        // Particella (forma libera) sotto l'impronta dell'edificio.
+        bool hasParcel = lot.parcelVertices != null && lot.parcelVertices.Count >= 3;
+        if (hasParcel)
+        {
+            if (isSelected)
+            {
+                DrawSolidLotArea(lot.parcelVertices,
+                    new Color(buildingColor.r, buildingColor.g, buildingColor.b, 0.18f));
+            }
+            Gizmos.color = new Color(buildingColor.r, buildingColor.g, buildingColor.b, isSelected ? 0.9f : 0.55f);
+            Vector3 lift = Vector3.up * 0.02f;
+            for (int i = 0; i < lot.parcelVertices.Count; i++)
+            {
+                Gizmos.DrawLine(lot.parcelVertices[i] + lift,
+                    lot.parcelVertices[(i + 1) % lot.parcelVertices.Count] + lift);
+            }
+        }
+
         // Disegna outline del lotto al suolo
         if (lot.vertices != null && lot.vertices.Count >= 4)
         {
@@ -951,6 +972,11 @@ public static class CityRenderer
         out CityBuilderPrefab metadata)
     {
         metadata = null;
+        if (lot != null && lot.assignedPrefab != null)
+        {
+            metadata = lot.assignedPrefab.GetComponent<CityBuilderPrefab>();
+            return metadata != null;
+        }
         if (zone == null || lot == null || lot.assignedPrefabIndex < 0)
         {
             return false;
@@ -965,14 +991,10 @@ public static class CityRenderer
         if (PreparedPrefabMetadataZones.Add(zone))
         {
             metadataEntries.Clear();
-            List<ZonePrefabSpawnEntry> entries = zone.GetValidPrefabEntries();
+            List<ZonePrefabSpawnEntry> entries = zone.GetLayoutPrefabEntries();
             for (int i = 0; i < entries.Count; i++)
             {
-                GameObject prefab = entries[i] != null ? entries[i].prefab : null;
-                CityBuilderPrefab candidate = prefab != null
-                    ? prefab.GetComponent<CityBuilderPrefab>()
-                    : null;
-                if (candidate != null) metadataEntries.Add(candidate);
+                metadataEntries.Add(entries[i].prefab.GetComponent<CityBuilderPrefab>());
             }
         }
 
@@ -1011,7 +1033,21 @@ public static class CityRenderer
         Handles.DrawAAConvexPolygon(vertices.ToArray());
         Handles.color = previous;
     }
+#else
+    // Nel player i Gizmos non vengono disegnati: le aree piene sono solo per l'Editor.
+    private static void DrawSolidBlockArea(List<Vector3> vertices, Color color) { }
+    private static void DrawSolidLotArea(List<Vector3> vertices, Color color) { }
 #endif
+
+    private static Color EnhanceRoadColor(Color color)
+    {
+        Color.RGBToHSV(color, out float hue, out float saturation, out float value);
+        saturation = Mathf.Clamp01(Mathf.Max(0.38f, saturation * 1.2f));
+        value = Mathf.Clamp(value * 1.15f, 0.48f, 1f);
+        Color enhanced = Color.HSVToRGB(hue, saturation, value);
+        enhanced.a = 1f;
+        return enhanced;
+    }
 
 #if UNITY_EDITOR
     /// <summary>

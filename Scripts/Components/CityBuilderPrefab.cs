@@ -34,6 +34,11 @@ public class CityBuilderPrefab : MonoBehaviour
     [Tooltip("Se attivo, tenta di calcolare automaticamente l'ingombro dai Renderer del prefab.")]
     public bool autoComputeFromRenderers = true;
 
+    [Tooltip("Altezza dell'edificio in metri, usata per avvicinare il prefab all'altezza obiettivo del lotto. " +
+             "0 = ricavata dai Renderer.")]
+    [Min(0f)]
+    public float buildingHeightOverride = 0f;
+
     [SerializeField, HideInInspector]
     private Vector2 cachedRendererFootprint;
     [SerializeField, HideInInspector]
@@ -132,6 +137,18 @@ public class CityBuilderPrefab : MonoBehaviour
         return new Vector2(
             Mathf.Max(MinFootprint, width + margin),
             Mathf.Max(MinFootprint, depth + margin));
+    }
+
+    /// <summary>Altezza dell'edificio (m): override, altrimenti i Renderer; 0 se ignota.</summary>
+    public float GetBuildingHeight()
+    {
+        if (buildingHeightOverride > 0f) return buildingHeightOverride;
+        float height = cachedRendererBoundsSize.y;
+#if UNITY_EDITOR
+        if (height <= 0f && TryCalculateLocalRendererBounds(out Bounds calculatedBounds))
+            height = calculatedBounds.size.y;
+#endif
+        return height > 0f ? height * Mathf.Abs(transform.lossyScale.y) : 0f;
     }
 
     public bool TryGetPlacementBounds(

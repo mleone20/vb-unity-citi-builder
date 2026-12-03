@@ -1,6 +1,8 @@
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
+using BSCCityBuilder.Core;
 using BSCCityBuilder.Rendering;
 
 namespace BSCCityBuilder.Editor.Roads
@@ -18,6 +20,7 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
     private const float SurfaceOffset = 0.015f;
     private const float JunctionOffset = 0.025f;
     private const float MiterLimit = 4f;
+    private const int MaxDetailVerticesPerMesh = 250000;
 
     private sealed class JunctionArm
     {
@@ -58,45 +61,16 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
 
         Dictionary<int, RoadJunctionBuildData> roundaboutNodes =
             CollectRoundaboutNodes(request);
-        var validPaths = new List<RoadPathBuildData>();
-        for (int i = 0; i < request.paths.Count; i++)
+        List<RoadPathBuildData> validPaths = PreparePaths(request, roundaboutNodes, result.messages, true);
+        for (int i = 0; i < validPaths.Count; i++)
         {
-            RoadPathBuildData path = request.paths[i];
-            List<Vector3> points = SanitizePoints(path.points);
-            if (points.Count < 2)
+            if (BuildRoadRibbon(validPaths[i], root.transform))
             {
-                result.messages.Add("Segmento " + path.segmentId + " ignorato: punti insufficienti.");
-                continue;
-            }
-            if (path.material == null)
-            {
-                result.messages.Add("Segmento " + path.segmentId + " ignorato: materiale assente.");
-                continue;
-            }
-
-            RoadJunctionBuildData startRoundabout;
-            RoadJunctionBuildData endRoundabout;
-            float trimStart = roundaboutNodes.TryGetValue(path.startNodeId, out startRoundabout)
-                ? startRoundabout.GetRoundaboutConnectionRadius(path.width)
-                : 0f;
-            float trimEnd = roundaboutNodes.TryGetValue(path.endNodeId, out endRoundabout)
-                ? endRoundabout.GetRoundaboutConnectionRadius(path.width)
-                : 0f;
-            if (!TryTrimPath(points, trimStart, trimEnd, out points))
-            {
-                result.messages.Add(
-                    "Segmento " + path.segmentId +
-                    " ignorato: troppo corto per lo spazio richiesto dalla rotonda.");
-                continue;
-            }
-
-            RoadPathBuildData cleanPath = CopyWithPoints(path, points);
-            if (BuildRoadRibbon(cleanPath, root.transform))
-            {
-                validPaths.Add(cleanPath);
                 result.roadsGenerated++;
             }
         }
+
+        RoadDetailResult details = BuildDetailGeometry(validPaths, roundaboutNodes.Keys, true);
 
         List<Junction> junctions = CollectGraphJunctions(request, validPaths);
         CollectGeometricCrossings(validPaths, junctions);
@@ -106,7 +80,8 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
             Junction junction = junctions[i];
             bool built = junction.source != null && junction.source.IsRoundabout(junction.arms.Count)
                 ? BuildRoundaboutSurface(junction, root.transform, i)
-                : junction.arms.Count >= 2 && BuildJunctionSurface(junction, root.transform, i);
+                : junction.arms.Count >= 2 && BuildJunctionSurface(
+                    junction, root.transform, i, GetJunctionCoverage(details, junction));
             if (built)
             {
                 result.junctionsGenerated++;
@@ -116,6 +91,8 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
                 }
             }
         }
+
+        CreateDetailObjects(details, root.transform, result);
 
         result.outputRoot = root;
         result.succeeded = result.roadsGenerated > 0;
@@ -467,7 +444,8 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         return junction;
     }
 
-    private static bool BuildJunctionSurface(Junction junction, Transform parent, int index)
+    private static bool BuildJunctionSurface(
+        Junction junction, Transform parent, int index, List<Vector3> coverage = null)
     {
         var corners = new List<Vector3>();
         float extension = 0f;
@@ -498,6 +476,17 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
             Vector3 end = junction.center + arm.direction * extension;
             corners.Add(end - normal * halfWidth);
             corners.Add(end + normal * halfWidth);
+        }
+        if (coverage != null)
+        {
+            // Raccordi dei cordoli: la carreggiata deve arrivare fino all'angolo
+            // dei marciapiedi, altrimenti resterebbe un buco sotto la curva.
+            for (int i = 0; i < coverage.Count; i++)
+            {
+                Vector3 point = coverage[i];
+                point.y = junction.center.y;
+                corners.Add(point);
+            }
         }
 
         List<Vector3> hull = ConvexHullXZ(corners);
@@ -644,6 +633,244 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         island.AddComponent<MeshFilter>().sharedMesh = mesh;
         island.AddComponent<MeshRenderer>().sharedMaterial = material;
         Undo.RegisterCreatedObjectUndo(island, "Generate Roundabout Island");
+    }
+
+    // ── Marciapiedi e segnaletica ────────────────────────────────────────────
+
+    /// <summary>
+    /// Geometria di marciapiedi, angoli e rami d'incrocio della rete, senza creare mesh
+    /// (usata dall'arredo urbano). Include tutti i tratti con un profilo.
+    /// </summary>
+    public static RoadDetailResult ComputeDetailGeometry(RoadNetworkBuildRequest request)
+    {
+        if (request == null || request.paths == null)
+        {
+            return new RoadDetailResult();
+        }
+        Dictionary<int, RoadJunctionBuildData> roundaboutNodes = CollectRoundaboutNodes(request);
+        List<RoadPathBuildData> paths = PreparePaths(request, roundaboutNodes, new List<string>(), false);
+        return BuildDetailGeometry(paths, roundaboutNodes.Keys, false);
+    }
+
+    /// <summary>Pulisce i punti e accorcia i tratti alle rotonde.</summary>
+    private static List<RoadPathBuildData> PreparePaths(RoadNetworkBuildRequest request,
+        Dictionary<int, RoadJunctionBuildData> roundaboutNodes, List<string> messages, bool requireMaterial)
+    {
+        var validPaths = new List<RoadPathBuildData>();
+        for (int i = 0; i < request.paths.Count; i++)
+        {
+            RoadPathBuildData path = request.paths[i];
+            List<Vector3> points = SanitizePoints(path.points);
+            if (points.Count < 2)
+            {
+                messages.Add("Segmento " + path.segmentId + " ignorato: punti insufficienti.");
+                continue;
+            }
+            if (requireMaterial && path.material == null)
+            {
+                messages.Add("Segmento " + path.segmentId + " ignorato: materiale assente.");
+                continue;
+            }
+
+            RoadJunctionBuildData startRoundabout;
+            RoadJunctionBuildData endRoundabout;
+            float trimStart = roundaboutNodes.TryGetValue(path.startNodeId, out startRoundabout)
+                ? startRoundabout.GetRoundaboutConnectionRadius(path.width)
+                : 0f;
+            float trimEnd = roundaboutNodes.TryGetValue(path.endNodeId, out endRoundabout)
+                ? endRoundabout.GetRoundaboutConnectionRadius(path.width)
+                : 0f;
+            if (!TryTrimPath(points, trimStart, trimEnd, out points))
+            {
+                messages.Add(
+                    "Segmento " + path.segmentId +
+                    " ignorato: troppo corto per lo spazio richiesto dalla rotonda.");
+                continue;
+            }
+            validPaths.Add(CopyWithPoints(path, points));
+        }
+        return validPaths;
+    }
+
+    private static RoadDetailResult BuildDetailGeometry(
+        List<RoadPathBuildData> paths, ICollection<int> roundaboutNodes, bool onlyWithMaterials)
+    {
+        var detailPaths = new List<RoadDetailPath>();
+        for (int i = 0; i < paths.Count; i++)
+        {
+            RoadPathBuildData path = paths[i];
+            RoadProfile profile = path.profile;
+            if (profile == null || (onlyWithMaterials && !NeedsDetails(profile)))
+            {
+                continue;
+            }
+            detailPaths.Add(new RoadDetailPath
+            {
+                segmentId = path.segmentId,
+                startNodeId = path.startNodeId,
+                endNodeId = path.endNodeId,
+                points = path.points,
+                section = RoadCrossSection.FromProfile(profile, path.width),
+                key = profile,
+                level = profile.hierarchyLevel
+            });
+        }
+        return detailPaths.Count > 0
+            ? RoadDetailGeometry.Build(detailPaths, roundaboutNodes)
+            : new RoadDetailResult();
+    }
+
+    private static bool NeedsDetails(RoadProfile profile)
+    {
+        bool sidewalks = profile.HasSidewalks && profile.sidewalkMaterial != null;
+        bool markings = profile.markingMaterial != null || profile.centerLineMaterial != null;
+        return sidewalks || markings;
+    }
+
+    private static List<Vector3> GetJunctionCoverage(RoadDetailResult details, Junction junction)
+    {
+        if (details == null || junction.source == null)
+        {
+            return null;
+        }
+        List<Vector3> coverage;
+        return details.junctionCoverage.TryGetValue(junction.source.nodeId, out coverage)
+            ? coverage
+            : null;
+    }
+
+    private static Material GetDetailMaterial(RoadDetailMesh detail)
+    {
+        RoadProfile profile = detail.key as RoadProfile;
+        if (profile == null)
+        {
+            return null;
+        }
+        switch (detail.kind)
+        {
+            case RoadDetailKind.Sidewalk:
+                return profile.HasSidewalks ? profile.sidewalkMaterial : null;
+            case RoadDetailKind.Curb:
+                return profile.HasSidewalks
+                    ? (profile.curbMaterial != null ? profile.curbMaterial : profile.sidewalkMaterial)
+                    : null;
+            case RoadDetailKind.Marking:
+                return profile.markingMaterial;
+            case RoadDetailKind.CenterLine:
+                return profile.centerLineMaterial != null
+                    ? profile.centerLineMaterial
+                    : profile.markingMaterial;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Unisce i pezzi per tipo e materiale e crea un oggetto per gruppo (a blocchi).</summary>
+    private static void CreateDetailObjects(
+        RoadDetailResult details, Transform parent, RoadMeshBuildResult result)
+    {
+        if (details == null || details.meshes.Count == 0)
+        {
+            return;
+        }
+
+        var groups = new Dictionary<KeyValuePair<RoadDetailKind, Material>, List<RoadDetailMesh>>();
+        var order = new List<KeyValuePair<RoadDetailKind, Material>>();
+        for (int i = 0; i < details.meshes.Count; i++)
+        {
+            RoadDetailMesh detail = details.meshes[i];
+            if (detail.triangles.Count == 0)
+            {
+                continue;
+            }
+            Material material = GetDetailMaterial(detail);
+            if (material == null)
+            {
+                continue;
+            }
+            var key = new KeyValuePair<RoadDetailKind, Material>(detail.kind, material);
+            List<RoadDetailMesh> list;
+            if (!groups.TryGetValue(key, out list))
+            {
+                list = new List<RoadDetailMesh>();
+                groups.Add(key, list);
+                order.Add(key);
+            }
+            list.Add(detail);
+        }
+        if (order.Count == 0)
+        {
+            return;
+        }
+
+        GameObject detailRoot = new GameObject("RoadDetails");
+        detailRoot.transform.SetParent(parent, true);
+        Undo.RegisterCreatedObjectUndo(detailRoot, "Generate Road Details");
+
+        for (int g = 0; g < order.Count; g++)
+        {
+            KeyValuePair<RoadDetailKind, Material> key = order[g];
+            List<RoadDetailMesh> pieces = groups[key];
+            var vertices = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var triangles = new List<int>();
+            int chunk = 0;
+            for (int p = 0; p <= pieces.Count; p++)
+            {
+                bool flush = p == pieces.Count ||
+                    (vertices.Count > 0 && vertices.Count + pieces[p].vertices.Count > MaxDetailVerticesPerMesh);
+                if (flush && vertices.Count > 0)
+                {
+                    string name = key.Key + "_" + key.Value.name + (chunk > 0 ? "_" + chunk : string.Empty);
+                    CreateDetailObject(name, vertices, triangles, uvs, key.Value, detailRoot.transform);
+                    result.detailMeshesGenerated++;
+                    chunk++;
+                    vertices.Clear();
+                    uvs.Clear();
+                    triangles.Clear();
+                }
+                if (p == pieces.Count)
+                {
+                    break;
+                }
+                RoadDetailMesh piece = pieces[p];
+                int offset = vertices.Count;
+                vertices.AddRange(piece.vertices);
+                for (int v = 0; v < piece.vertices.Count; v++)
+                {
+                    uvs.Add(v < piece.uvs.Count ? piece.uvs[v] : Vector2.zero);
+                }
+                for (int t = 0; t < piece.triangles.Count; t++)
+                {
+                    triangles.Add(piece.triangles[t] + offset);
+                }
+            }
+        }
+
+        result.sidewalkCornersGenerated += details.sidewalkCorners;
+        result.crosswalksGenerated += details.crosswalks;
+    }
+
+    private static void CreateDetailObject(string name, List<Vector3> vertices, List<int> triangles,
+        List<Vector2> uvs, Material material, Transform parent)
+    {
+        var mesh = new Mesh { name = name };
+        if (vertices.Count > 65000)
+        {
+            mesh.indexFormat = IndexFormat.UInt32;
+        }
+        mesh.SetVertices(vertices);
+        mesh.SetUVs(0, uvs);
+        mesh.SetTriangles(triangles, 0);
+        mesh.RecalculateNormals();
+        mesh.RecalculateTangents();
+        mesh.RecalculateBounds();
+
+        GameObject go = new GameObject(name);
+        go.transform.SetParent(parent, true);
+        go.AddComponent<MeshFilter>().sharedMesh = mesh;
+        go.AddComponent<MeshRenderer>().sharedMaterial = material;
+        Undo.RegisterCreatedObjectUndo(go, "Generate Road Details");
     }
 
     private static Dictionary<int, RoadJunctionBuildData> CollectRoundaboutNodes(

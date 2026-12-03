@@ -19,6 +19,10 @@ public class CityManager : MonoBehaviour
     [SerializeField] private CityConfig cityConfig;
     [SerializeField] private string roadMeshEngineId = "bsc.default-road-mesh";
     [SerializeField] private GeNaRoadMeshSettings geNaRoadMeshSettings = new GeNaRoadMeshSettings();
+    [Tooltip("Regole dell'arredo urbano (lampioni, semafori, alberi...) piazzato lungo i marciapiedi.")]
+    [SerializeField] private StreetFurnitureSet streetFurnitureSet;
+    [SerializeField] private OpenSpaceSet openSpaceSet;
+    [SerializeField] private TrafficSet trafficSet;
 
     [Header("Stato Editor")]
     [SerializeField] private BuildMode currentMode = BuildMode.Idle;
@@ -31,6 +35,10 @@ public class CityManager : MonoBehaviour
     [SerializeField] private bool showRoadVisualization = true;
     [SerializeField] private bool showBlockVisualization = true;
     [SerializeField] private bool showLotVisualization = true;
+
+    [Header("Diagnostica")]
+    [Tooltip("Scrive in Console un messaggio per ogni singola modifica (nodi, segmenti, blocchi, lotti).")]
+    [SerializeField] private bool verboseLogging = false;
 
     [System.NonSerialized] private int bulkEditDepth;
     [System.NonSerialized] private Dictionary<ulong, CitySegment> bulkSegmentsByPair;
@@ -78,6 +86,24 @@ public class CityManager : MonoBehaviour
         }
     }
 #endif
+
+    private void MarkCityDataDirty()
+    {
+#if UNITY_EDITOR
+        if (cityData != null && bulkEditDepth == 0) UnityEditor.EditorUtility.SetDirty(cityData);
+#endif
+    }
+
+    private void LogVerbose(string message)
+    {
+        if (verboseLogging) Debug.Log(message);
+    }
+
+    public bool VerboseLogging
+    {
+        get => verboseLogging;
+        set => verboseLogging = value;
+    }
 
     // ========== PUBLIC API - Nodi ==========
 
@@ -153,7 +179,7 @@ public class CityManager : MonoBehaviour
 #if UNITY_EDITOR
         UnityEditor.EditorUtility.SetDirty(cityData);
 #endif
-        Debug.Log($"[CityManager] Nodo rimosso: ID={nodeID}");
+        LogVerbose($"[CityManager] Nodo rimosso: ID={nodeID}");
     }
 
     public CityNode GetNode(int nodeID)
@@ -208,7 +234,8 @@ public class CityManager : MonoBehaviour
 
         if (existing != null)
         {
-            Debug.LogWarning($"[CityManager] Segmento tra {nodeA_ID} e {nodeB_ID} già esiste!");
+            if (bulkEditDepth == 0)
+                LogVerbose($"[CityManager] Segmento tra {nodeA_ID} e {nodeB_ID} già esiste.");
             return existing;
         }
 
@@ -270,7 +297,7 @@ public class CityManager : MonoBehaviour
 #if UNITY_EDITOR
         UnityEditor.EditorUtility.SetDirty(cityData);
 #endif
-        Debug.Log($"[CityManager] Segmento rimosso: ID={segmentID}");
+        LogVerbose($"[CityManager] Segmento rimosso: ID={segmentID}");
     }
 
     /// <summary>
@@ -381,7 +408,7 @@ public class CityManager : MonoBehaviour
 #if UNITY_EDITOR
         UnityEditor.EditorUtility.SetDirty(cityData);
 #endif
-        Debug.Log($"[CityManager] Nodo {newNode.id} inserito nel segmento {segmentID}.");
+        LogVerbose($"[CityManager] Nodo {newNode.id} inserito nel segmento {segmentID}.");
         return newNode;
     }
 
@@ -406,13 +433,126 @@ public class CityManager : MonoBehaviour
             return null;
         }
 
+#if UNITY_EDITOR
+        RecordCityDataUndo("Add City Block");
+#endif
         int blockID = cityData.GetNextBlockID();
         CityBlock newBlock = new CityBlock(blockID);
         newBlock.vertices.AddRange(vertices);
 
         cityData.blocks.Add(newBlock);
-        Debug.Log($"[CityManager] Blocco aggiunto: ID={blockID}, Area={newBlock.GetArea():F2}");
+        MarkCityDataDirty();
+        LogVerbose($"[CityManager] Blocco aggiunto: ID={blockID}, Area={newBlock.GetArea():F2}");
         return newBlock;
+    }
+
+    /// <summary>
+    /// Sostituisce tutti i blocchi con quelli appena rilevati. I blocchi che
+    /// ricompaiono nella stessa posizione (stessa CityBlock.GetStableKey)
+    /// conservano zoning, override, variante del seed e blocco; i blocchi
+    /// bloccati conservano anche i loro lotti. Tutti gli altri lotti vengono
+    /// rimossi, perché appartenevano a una geometria che non esiste più.
+    /// </summary>
+    public List<CityBlock> ReplaceBlocks(IList<List<Vector3>> polygons)
+    {
+        var created = new List<CityBlock>();
+        if (cityData == null) return created;
+
+#if UNITY_EDITOR
+        RecordCityDataUndo("Replace City Blocks");
+#endif
+        var previousByKey = new Dictionary<Vector2Int, CityBlock>();
+        for (int i = 0; i < cityData.blocks.Count; i++)
+        {
+            CityBlock previous = cityData.blocks[i];
+            if (previous == null || previous.vertices == null || previous.vertices.Count < 3) continue;
+            Vector2Int key = previous.GetStableKey();
+            if (!previousByKey.ContainsKey(key)) previousByKey[key] = previous;
+        }
+
+        var lotsById = new Dictionary<int, CityLot>(cityData.lots.Count);
+        for (int i = 0; i < cityData.lots.Count; i++)
+        {
+            CityLot lot = cityData.lots[i];
+            if (lot != null && !lotsById.ContainsKey(lot.id)) lotsById[lot.id] = lot;
+        }
+
+        cityData.blocks.Clear();
+        cityData.lots.Clear();
+
+        if (polygons != null)
+        {
+            for (int i = 0; i < polygons.Count; i++)
+            {
+                List<Vector3> polygon = polygons[i];
+                if (polygon == null || polygon.Count < 3) continue;
+
+                var block = new CityBlock(cityData.GetNextBlockID());
+                block.vertices.AddRange(polygon);
+                CityBlock previous;
+                if (previousByKey.TryGetValue(block.GetStableKey(), out previous))
+                {
+                    previousByKey.Remove(block.GetStableKey());
+                    CopyBlockSettings(previous, block, lotsById);
+                }
+                cityData.blocks.Add(block);
+                created.Add(block);
+            }
+        }
+
+        MarkCityDataDirty();
+        LogVerbose($"[CityManager] Blocchi sostituiti: {created.Count}");
+        return created;
+    }
+
+    private void CopyBlockSettings(CityBlock source, CityBlock target, Dictionary<int, CityLot> lotsById)
+    {
+        target.zoning = source.zoning;
+        target.layoutProfileOverride = source.layoutProfileOverride;
+        target.lotGapOverride = source.lotGapOverride;
+        target.seedOffset = source.seedOffset;
+        target.layoutLocked = source.layoutLocked;
+        if (!source.layoutLocked) return;
+
+        if (source.generatedLayoutAreas != null)
+            target.generatedLayoutAreas.AddRange(source.generatedLayoutAreas);
+        if (source.buildableVertices != null)
+            target.buildableVertices.AddRange(source.buildableVertices);
+        for (int i = 0; i < source.lotIDs.Count; i++)
+        {
+            CityLot lot;
+            if (!lotsById.TryGetValue(source.lotIDs[i], out lot)) continue;
+            lot.blockID = target.id;
+            cityData.lots.Add(lot);
+            target.lotIDs.Add(lot.id);
+        }
+    }
+
+    /// <summary>
+    /// Passa alla variante successiva (o precedente) del layout del blocco.
+    /// I lotti vanno rigenerati dopo la chiamata.
+    /// </summary>
+    public bool StepBlockSeedOffset(int blockID, int delta)
+    {
+        CityBlock block = cityData != null ? cityData.GetBlock(blockID) : null;
+        if (block == null || delta == 0) return false;
+#if UNITY_EDITOR
+        RecordCityDataUndo("Change Block Layout Variant");
+#endif
+        block.seedOffset += delta;
+        MarkCityDataDirty();
+        return true;
+    }
+
+    public void SetBlockLocked(int blockID, bool locked)
+    {
+        CityBlock block = cityData != null ? cityData.GetBlock(blockID) : null;
+        if (block == null || block.layoutLocked == locked) return;
+#if UNITY_EDITOR
+        RecordCityDataUndo(locked ? "Lock Block" : "Unlock Block");
+#endif
+        block.layoutLocked = locked;
+        MarkCityDataDirty();
     }
 
     public void SetBlockZoning(int blockID, ZoneType zoning)
@@ -426,9 +566,13 @@ public class CityManager : MonoBehaviour
             return;
         }
 
+#if UNITY_EDITOR
+        RecordCityDataUndo("Set Block Zoning");
+#endif
         block.zoning = zoning;
+        MarkCityDataDirty();
         string zoningName = zoning != null ? zoning.GetDisplayName() : "None";
-        Debug.Log($"[CityManager] Zoning blocco {blockID} impostato a {zoningName}");
+        LogVerbose($"[CityManager] Zoning blocco {blockID} impostato a {zoningName}");
     }
 
     public CityBlock GetBlock(int blockID)
@@ -450,6 +594,9 @@ public class CityManager : MonoBehaviour
         CityBlock block = cityData.GetBlock(blockID);
         if (block == null) return null;
 
+#if UNITY_EDITOR
+        RecordCityDataUndo("Add City Lot");
+#endif
         int lotID = cityData.GetNextLotID();
         CityLot newLot = new CityLot(lotID, blockID)
         {
@@ -460,6 +607,7 @@ public class CityManager : MonoBehaviour
 
         cityData.lots.Add(newLot);
         block.lotIDs.Add(lotID);
+        MarkCityDataDirty();
 
         return newLot;
     }
@@ -481,6 +629,9 @@ public class CityManager : MonoBehaviour
             return 0;
         }
 
+#if UNITY_EDITOR
+        RecordCityDataUndo("Clear All Lots");
+#endif
         int removedCount = cityData.lots.Count;
         cityData.lots.Clear();
 
@@ -492,7 +643,8 @@ public class CityManager : MonoBehaviour
             }
         }
 
-        Debug.Log($"[CityManager] Lotti rimossi: {removedCount}");
+        MarkCityDataDirty();
+        LogVerbose($"[CityManager] Lotti rimossi: {removedCount}");
         return removedCount;
     }
 
@@ -509,6 +661,9 @@ public class CityManager : MonoBehaviour
             return 0;
         }
 
+#if UNITY_EDITOR
+        RecordCityDataUndo("Clear Block Lots");
+#endif
         HashSet<int> lotIdsToRemove = new HashSet<int>(block.lotIDs);
         int removedCount = 0;
 
@@ -524,7 +679,8 @@ public class CityManager : MonoBehaviour
 
         block.lotIDs.Clear();
 
-        Debug.Log($"[CityManager] Lotti rimossi dal blocco {blockID}: {removedCount}");
+        MarkCityDataDirty();
+        LogVerbose($"[CityManager] Lotti rimossi dal blocco {blockID}: {removedCount}");
         return removedCount;
     }
 
@@ -591,19 +747,24 @@ public class CityManager : MonoBehaviour
     public void ResetCity()
     {
         if (cityData == null) return;
-        if (!UnityEditor.EditorUtility.DisplayDialog("Conferma", 
-            "Cancellare TUTTI i dati della città?", "Sì", "No"))
+#if UNITY_EDITOR
+        if (!Application.isBatchMode &&
+            !UnityEditor.EditorUtility.DisplayDialog("Conferma",
+                "Cancellare TUTTI i dati della città?", "Sì", "No"))
         {
             return;
         }
-        
+        RecordCityDataUndo("Reset City");
+#endif
+
         cityData.Clear();
+        MarkCityDataDirty();
         selectedNodeID = -1;
         selectedSegmentID = -1;
         selectedBlockID = -1;
         selectedLotID = -1;
         currentMode = BuildMode.Idle;
-        Debug.Log("[CityManager] Città resettata!");
+        LogVerbose("[CityManager] Città resettata.");
     }
 
     public CityData GetCityData() => cityData;
@@ -612,6 +773,12 @@ public class CityManager : MonoBehaviour
     public void SetCityConfig(CityConfig config) => cityConfig = config;
     public string GetRoadMeshEngineId() => roadMeshEngineId;
     public void SetRoadMeshEngineId(string engineId) => roadMeshEngineId = engineId;
+    public StreetFurnitureSet GetStreetFurnitureSet() => streetFurnitureSet;
+    public void SetStreetFurnitureSet(StreetFurnitureSet set) => streetFurnitureSet = set;
+    public OpenSpaceSet GetOpenSpaceSet() => openSpaceSet;
+    public void SetOpenSpaceSet(OpenSpaceSet set) => openSpaceSet = set;
+    public TrafficSet GetTrafficSet() => trafficSet;
+    public void SetTrafficSet(TrafficSet set) => trafficSet = set;
     public GeNaRoadMeshSettings GetGeNaRoadMeshSettings()
     {
         if (geNaRoadMeshSettings == null)

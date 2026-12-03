@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using BSCCityBuilder.Core;
 using BSCCityBuilder.Config;
 using BSCCityBuilder.Plugins;
+using BSCCityBuilder.Generation;
 
 namespace BSCCityBuilder.Editor.Plugins.Default
 {
@@ -37,14 +38,44 @@ public class AmericanZoningPlugin : IZoningAssignmentPlugin
         Undo.RecordObject(data, "Assign Procedural Zoning");
         float cellSize = Mathf.Max(50f, config.majorGridSpacing * 0.5f);
         Dictionary<Vector2Int, List<Arterial>> arterialGrid = BuildArterialGrid(data, cellSize);
+        float radius = Mathf.Max(1f, config.maxGenerationRadius);
+        UpdateDensityCenters(data, config);
+
+        int count = data.blocks.Count;
+        var zones = new ZoneType[count];
+        var pinned = new bool[count];
+        var locked = new bool[count];
         int unmapped = 0;
-        for (int i = 0; i < data.blocks.Count; i++)
+        int poleZoned = 0;
+        int arterialZoned = 0;
+        int parkZoned = 0;
+        for (int i = 0; i < count; i++)
         {
             CityBlock block = data.blocks[i];
-            if (block == null) continue;
+            if (block == null) { locked[i] = pinned[i] = true; continue; }
+            // I blocchi bloccati conservano zona e lotti scelti a mano.
+            if (block.layoutLocked)
+            {
+                zones[i] = block.zoning;
+                locked[i] = pinned[i] = true;
+                continue;
+            }
+
             Vector3 center = block.GetCenter();
-            float radialPercent = FlatDistance(center, config.centerWorldPosition) /
-                                  Mathf.Max(1f, config.maxGenerationRadius) * 100f;
+            float radialPercent = FlatDistance(center, config.centerWorldPosition) / radius * 100f;
+
+            // Centri di quartiere: la fascia è la più centrale tra città e poli.
+            float basePercent = radialPercent;
+            if (config.zoningPoles != null)
+            {
+                for (int p = 0; p < config.zoningPoles.Count; p++)
+                {
+                    ZoningPole pole = config.zoningPoles[p];
+                    if (pole == null || pole.zone != null) continue;
+                    float t = Mathf.Clamp01(FlatDistance(center, pole.position) / Mathf.Max(1f, pole.radius));
+                    basePercent = Mathf.Min(basePercent, Mathf.Lerp(pole.peakPercent, 100f, t));
+                }
+            }
 
             float frequency = 1f / Mathf.Max(200f, config.majorGridSpacing * 1.5f);
             float noise = Mathf.PerlinNoise(
@@ -53,25 +84,106 @@ public class AmericanZoningPlugin : IZoningAssignmentPlugin
             float arterialInfluence = GetArterialInfluence(
                 center, arterialGrid, cellSize, Mathf.Max(80f, config.majorGridSpacing * 0.65f));
 
-            float effectivePercent = radialPercent + noise * config.zoningNoisePercent -
+            float effectivePercent = basePercent + noise * config.zoningNoisePercent -
                                      arterialInfluence * config.arterialZoningPullPercent;
-            float effectiveDistance = Mathf.Max(0f, effectivePercent) *
-                                      Mathf.Max(1f, config.maxGenerationRadius) / 100f;
+            float effectiveDistance = Mathf.Max(0f, effectivePercent) * radius / 100f;
             ZoneType zone = config.GetZoneTypeForDistance(effectiveDistance);
-            if (zone == null)
+
+            // Poli con zona imposta: vince il primo della lista che copre l'isolato.
+            ZoneType poleZone = GetPoleZone(config, center);
+            if (poleZone != null)
             {
-                unmapped++;
-                continue;
+                zone = poleZone;
+                pinned[i] = true;
+                poleZoned++;
             }
-            block.zoning = zone;
+            else if (config.arterialZone != null &&
+                     arterialInfluence >= config.arterialZoneMinInfluence &&
+                     radialPercent <= config.arterialZoneMaxRadiusPercent)
+            {
+                zone = config.arterialZone;
+                pinned[i] = true;
+                arterialZoned++;
+            }
+
+            else if (config.parkZone != null && config.parkBlockShare > 0f && IsParkBlock(config, block))
+            {
+                zone = config.parkZone;
+                pinned[i] = true;
+                parkZoned++;
+            }
+
+            if (zone == null) unmapped++;
+            zones[i] = zone;
+        }
+
+        // Vicinato: smussatura per maggioranza, poi le regole di conflitto.
+        int smoothed = 0;
+        int conflicts = 0;
+        if (config.zoningSmoothingIterations > 0 ||
+            (config.zoneConflictRules != null && config.zoneConflictRules.Count > 0))
+        {
+            List<List<CityBlockNeighbour>> adjacency = CityZoningUtility.BuildAdjacency(data.blocks);
+            smoothed = CityZoningUtility.Smooth(
+                zones, adjacency, pinned, config.zoningSmoothingThreshold, config.zoningSmoothingIterations);
+            conflicts = CityZoningUtility.ApplyConflictRules(zones, adjacency, locked, config.zoneConflictRules);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            CityBlock block = data.blocks[i];
+            if (block == null || locked[i] || zones[i] == null) continue;
+            block.zoning = zones[i];
             report.blocksZoned++;
         }
 
         if (unmapped > 0)
             report.warnings.Add($"{unmapped} blocchi non hanno trovato una ZoneType nelle fasce configurate.");
+        if (poleZoned > 0 || arterialZoned > 0 || parkZoned > 0 || smoothed > 0 || conflicts > 0)
+            report.warnings.Add($"Zoning: {poleZoned} isolati dai poli, {arterialZoned} lungo le arterie, " +
+                                $"{parkZoned} parchi, {smoothed} smussati, {conflicts} corretti per conflitto.");
         EditorUtility.SetDirty(data);
         SceneView.RepaintAll();
         return report;
+    }
+
+    /// <summary>Isolato-parco: estrazione stabile per isolato (non dipende dall'ordine dei blocchi).</summary>
+    private static bool IsParkBlock(AmericanCityConfig config, CityBlock block)
+    {
+        float area = block.GetArea();
+        if (area < config.parkMinBlockArea) return false;
+        if (config.parkMaxBlockArea > 0f && area > config.parkMaxBlockArea) return false;
+        Vector2Int key = block.GetStableKey();
+        unchecked
+        {
+            uint x = (uint)key.x * 0x9E3779B9u ^ (uint)key.y * 0x85EBCA6Bu ^ (uint)config.randomSeed * 0xC2B2AE35u ^ 0x7F4A7C15u;
+            x ^= x >> 16; x *= 0x7FEB352Du;
+            x ^= x >> 15; x *= 0x846CA68Bu;
+            x ^= x >> 16;
+            return (x & 0x00FFFFFFu) / 16777216f < config.parkBlockShare;
+        }
+    }
+
+    /// <summary>Salva centro città e centri di quartiere per il modello delle altezze.</summary>
+    private static void UpdateDensityCenters(CityData data, AmericanCityConfig config)
+    {
+        data.densityCenters = config.BuildDensityCenters();
+    }
+
+    private static ZoneType GetPoleZone(AmericanCityConfig config, Vector3 center)
+    {
+        if (config.zoningPoles == null) return null;
+        for (int p = 0; p < config.zoningPoles.Count; p++)
+        {
+            ZoningPole pole = config.zoningPoles[p];
+            if (pole == null || pole.zone == null) continue;
+            float t = FlatDistance(center, pole.position) / Mathf.Max(1f, pole.radius);
+            if (t >= 1f) continue;
+            // Bordo irregolare: il limite oscilla di ±15% del raggio in modo deterministico.
+            float jitter = CitySeed.ValueSigned(config.randomSeed, Mathf.RoundToInt(center.x), Mathf.RoundToInt(center.z), 51 + p);
+            if (t <= Mathf.Clamp01(pole.strength + jitter * 0.15f)) return pole.zone;
+        }
+        return null;
     }
 
     private static Dictionary<Vector2Int, List<Arterial>> BuildArterialGrid(CityData data, float cellSize)

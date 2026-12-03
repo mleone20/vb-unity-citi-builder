@@ -41,6 +41,14 @@ public sealed class BlockLayoutOperationContext
     public CityBlock block;
     public ZoneType zoneType;
     public int blockIndex;
+    /// <summary>Seed stabile del blocco (CityBlock.GetLayoutSeed): usarlo al posto di blockIndex per ogni scelta casuale.</summary>
+    public int seed;
+    /// <summary>
+    /// Area edificabile del blocco (vedi CityBlock.buildableVertices). Vuota se
+    /// non calcolabile: in quel caso le operazioni devono verificare le distanze
+    /// dalle strade per conto proprio.
+    /// </summary>
+    public List<Vector3> buildableArea = new List<Vector3>();
     public ILotSelectionPlugin lotSelectionPlugin;
     public readonly List<CityLot> lots = new List<CityLot>();
     public readonly List<CityBlockLayoutArea> reservedAreas = new List<CityBlockLayoutArea>();

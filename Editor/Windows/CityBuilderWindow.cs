@@ -51,6 +51,7 @@ public class CityBuilderWindow : EditorWindow
 
     private CityConfig proceduralConfig;
     private string _lastProceduralReport = "";
+    [SerializeField] private CityPipelinePanel pipelinePanel = new CityPipelinePanel();
 
     // Async generation
     private bool _isGenerating = false;
@@ -107,11 +108,14 @@ public class CityBuilderWindow : EditorWindow
     private void OnEnable()
     {
         FindCityManager();
+        if (pipelinePanel == null) pipelinePanel = new CityPipelinePanel();
+        pipelinePanel.Enable(this);
     }
 
     private void OnDisable()
     {
         StopAsyncGeneration();
+        pipelinePanel?.Disable();
     }
 
     // ── Async generation helpers ──────────────────────────────────────────────
@@ -723,7 +727,25 @@ public class CityBuilderWindow : EditorWindow
                 "Generazione mesh stradali",
                 "Costruzione delle superfici stradali e delle intersezioni...",
                 () => CityRoadMeshGenerationHost.Build(cityManager));
-            ShowResultDialog("Genera Strade", result.ToMultilineString());
+            string message = result.ToMultilineString();
+            // L'arredo dipende dalla geometria dei marciapiedi: lo si rigenera insieme alle strade.
+            if (result.succeeded && cityManager.GetStreetFurnitureSet() != null)
+            {
+                StreetFurnitureHost.Result furniture = CityGenerationProgress.Run(
+                    "Arredo urbano",
+                    "Piazzamento dell'arredo lungo i marciapiedi...",
+                    () => StreetFurnitureHost.Build(cityManager));
+                message += "\n" + furniture.ToMultilineString();
+            }
+            if (result.succeeded && cityManager.GetTrafficSet() != null)
+            {
+                TrafficHost.Result traffic = CityGenerationProgress.Run(
+                    "Traffico",
+                    "Piazzamento dei veicoli sulle corsie...",
+                    () => TrafficHost.Build(cityManager));
+                message += "\n" + traffic.ToMultilineString();
+            }
+            ShowResultDialog("Genera Strade", message);
             SceneView.RepaintAll();
         }
         if (DrawActionButton("Cancella Mesh Strade", new Color(0.55f, 0.35f, 0.35f)))
@@ -733,6 +755,61 @@ public class CityBuilderWindow : EditorWindow
                 EditorUtility.DisplayDialog("Cancella Strade", "Nessun output del motore attivo trovato.", "OK");
             SceneView.RepaintAll();
         }
+        }
+
+        EditorGUILayout.Space(6);
+        DrawSubHeader("ARREDO URBANO");
+        StreetFurnitureSet furnitureSet = (StreetFurnitureSet)EditorGUILayout.ObjectField(
+            new GUIContent("Street Furniture Set", "Regole di lampioni, semafori, alberi... lungo i marciapiedi."),
+            cityManager.GetStreetFurnitureSet(), typeof(StreetFurnitureSet), false);
+        if (furnitureSet != cityManager.GetStreetFurnitureSet())
+        {
+            Undo.RecordObject(cityManager, "Set Street Furniture");
+            cityManager.SetStreetFurnitureSet(furnitureSet);
+            EditorUtility.SetDirty(cityManager);
+        }
+        using (new EditorGUI.DisabledScope(furnitureSet == null))
+        {
+            if (DrawActionButton("Genera Arredo Urbano", new Color(0.35f, 0.55f, 0.30f)))
+            {
+                GenerateStreetFurniture();
+            }
+        }
+        if (DrawActionButton("Cancella Arredo Urbano", new Color(0.55f, 0.35f, 0.35f)))
+        {
+            if (!StreetFurnitureHost.Clear(cityManager))
+                EditorUtility.DisplayDialog("Arredo Urbano", "Nessun arredo generato trovato.", "OK");
+            SceneView.RepaintAll();
+        }
+
+        EditorGUILayout.Space(6);
+        DrawSubHeader("TRAFFICO");
+        TrafficSet trafficSet = (TrafficSet)EditorGUILayout.ObjectField(
+            new GUIContent("Traffic Set", "Veicoli statici in marcia (con code agli incroci) e in sosta."),
+            cityManager.GetTrafficSet(), typeof(TrafficSet), false);
+        if (trafficSet != cityManager.GetTrafficSet())
+        {
+            Undo.RecordObject(cityManager, "Set Traffic");
+            cityManager.SetTrafficSet(trafficSet);
+            EditorUtility.SetDirty(cityManager);
+        }
+        using (new EditorGUI.DisabledScope(trafficSet == null))
+        {
+            if (DrawActionButton("Genera Traffico", new Color(0.35f, 0.45f, 0.60f)))
+            {
+                TrafficHost.Result traffic = CityGenerationProgress.Run(
+                    "Traffico",
+                    "Piazzamento dei veicoli sulle corsie...",
+                    () => TrafficHost.Build(cityManager));
+                ShowResultDialog("Traffico", traffic.ToMultilineString());
+                SceneView.RepaintAll();
+            }
+        }
+        if (DrawActionButton("Cancella Traffico", new Color(0.55f, 0.35f, 0.35f)))
+        {
+            if (!TrafficHost.Clear(cityManager))
+                EditorUtility.DisplayDialog("Traffico", "Nessun traffico generato trovato.", "OK");
+            SceneView.RepaintAll();
         }
 
         EditorGUILayout.Space(6);
@@ -783,6 +860,27 @@ public class CityBuilderWindow : EditorWindow
 
         EditorGUILayout.Space(6);
         DrawSubHeader("LOTTI");
+        EditorGUILayout.BeginHorizontal();
+        EditorGUI.BeginChangeCheck();
+        int newLayoutSeed = EditorGUILayout.IntField(
+            new GUIContent("Seed layout", "Seed globale dei lotti. Ogni blocco ne deriva il proprio dalla sua posizione."),
+            cityData.lotLayoutSeed);
+        if (EditorGUI.EndChangeCheck())
+        {
+            Undo.RecordObject(cityData, "Set Lot Layout Seed");
+            cityData.lotLayoutSeed = newLayoutSeed;
+            EditorUtility.SetDirty(cityData);
+        }
+        if (GUILayout.Button(new GUIContent("🎲", "Nuovo seed casuale"), GUILayout.Width(28f)))
+        {
+            Undo.RecordObject(cityData, "Randomize Lot Layout Seed");
+            cityData.lotLayoutSeed = UnityEngine.Random.Range(int.MinValue, int.MaxValue);
+            EditorUtility.SetDirty(cityData);
+        }
+        EditorGUILayout.EndHorizontal();
+        EditorGUILayout.LabelField(
+            "I blocchi bloccati vengono saltati. Varianti e blocco per singolo blocco: pannello del blocco selezionato.",
+            EditorStyles.wordWrappedMiniLabel);
         if (DrawActionButton("Genera Lotti per tutti i Blocchi", ColZoning * 0.7f))
             GenerateAllLots();
         if (DrawActionButton("Flatten Terrain sotto i Lotti"))
@@ -826,6 +924,36 @@ public class CityBuilderWindow : EditorWindow
             SpawnBuildingsFromZoneTypes();
         if (DrawActionButton("Cancella Edifici Spawnati", ColTools * 0.7f))
             ClearSpawnedBuildings();
+
+        EditorGUILayout.Space(6);
+        DrawSubHeader("SPAZI APERTI");
+        OpenSpaceSet openSpaceSet = (OpenSpaceSet)EditorGUILayout.ObjectField(
+            new GUIContent("Open Space Set", "Parchi, cortili, lotti liberi e suolo degli isolati."),
+            cityManager.GetOpenSpaceSet(), typeof(OpenSpaceSet), false);
+        if (openSpaceSet != cityManager.GetOpenSpaceSet())
+        {
+            Undo.RecordObject(cityManager, "Set Open Space");
+            cityManager.SetOpenSpaceSet(openSpaceSet);
+            EditorUtility.SetDirty(cityManager);
+        }
+        using (new EditorGUI.DisabledScope(openSpaceSet == null))
+        {
+            if (DrawActionButton("Genera Spazi Aperti", new Color(0.30f, 0.55f, 0.30f)))
+            {
+                OpenSpaceHost.Result openSpace = CityGenerationProgress.Run(
+                    "Spazi aperti",
+                    "Suolo, vialetti, alberi e arredo di parchi e cortili...",
+                    () => OpenSpaceHost.Build(cityManager));
+                ShowResultDialog("Spazi Aperti", openSpace.ToMultilineString());
+                SceneView.RepaintAll();
+            }
+        }
+        if (DrawActionButton("Cancella Spazi Aperti", new Color(0.55f, 0.35f, 0.35f)))
+        {
+            if (!OpenSpaceHost.Clear(cityManager))
+                EditorUtility.DisplayDialog("Spazi Aperti", "Nessuno spazio aperto generato trovato.", "OK");
+            SceneView.RepaintAll();
+        }
 
         EditorGUILayout.Space(6);
         DrawSubHeader("TERRAIN LOTTI");
@@ -1028,78 +1156,15 @@ public class CityBuilderWindow : EditorWindow
                 EditorStyles.miniLabel);
         }
 
-        DrawSubHeader("AZIONI");
-
         if (_isGenerating)
         {
             EditorGUI.ProgressBar(EditorGUILayout.GetControlRect(GUILayout.Height(20)), _generationProgress, _generationStatus);
             if (GUILayout.Button("Annulla Generazione", GUILayout.Height(24)))
                 StopAsyncGeneration();
-        }
-        else
-        {
-            using (new EditorGUI.DisabledScope(
-                proceduralConfig == null ||
-                (capabilities & CityProcessCapabilities.RoadNetwork) == 0))
-            {
-                if (DrawActionButton("Genera Rete Stradale", ColProc * 0.7f))
-                {
-                    bool ok = EditorUtility.DisplayDialog("Genera Rete Stradale",
-                        "Verranno aggiunti nodi e segmenti alla rete stradale esistente. Continuare?", "Genera", "Annulla");
-                    if (ok)
-                    {
-                        CityGenerationReport report = CityGenerationPipelineHost.GenerateRoadNetwork(cityManager, proceduralConfig);
-                        _lastProceduralReport = report.ToMultilineString();
-                        ShowResultDialog("Rete Stradale Generata", _lastProceduralReport);
-                    }
-                }
-
-            }
-
-            using (new EditorGUI.DisabledScope(
-                proceduralConfig == null ||
-                (capabilities & CityProcessCapabilities.Zoning) == 0))
-            {
-                if (DrawActionButton("Assegna Zoning Automatico"))
-                {
-                    CityGenerationReport report = CityGenerationPipelineHost.AssignZoning(cityManager, proceduralConfig);
-                    _lastProceduralReport = report.ToMultilineString();
-                    ShowResultDialog("Zoning Assegnato", _lastProceduralReport);
-                }
-            }
-
-            if (proceduralConfig == null)
-                EditorGUILayout.HelpBox("Assegna la configurazione richiesta dal plugin per usare le azioni step-by-step.", MessageType.None);
+            return;
         }
 
-        EditorGUILayout.Space(4);
-        GUI.backgroundColor = new Color(0.3f, 0.85f, 0.5f);
-        bool genAllDisabled =
-            _isGenerating ||
-            proceduralConfig == null ||
-            (capabilities & CityProcessCapabilities.FullGeneration) == 0;
-        GUI.enabled = !genAllDisabled;
-        if (GUILayout.Button("▶  GENERA TUTTO (via Process Plugin)", GUILayout.Height(40)))
-        {
-            GUI.backgroundColor = Color.white;
-            bool ok = EditorUtility.DisplayDialog("Genera Tutto",
-                "La pipeline completa verrà delegata al plugin process selezionato. Continuare?",
-                "Genera", "Annulla");
-            if (ok)
-            {
-                CityGenerationReport report = CityGenerationPipelineHost.GenerateAll(cityManager, proceduralConfig);
-                _lastProceduralReport = report.ToMultilineString();
-                ShowResultDialog("Generazione Completata", _lastProceduralReport);
-            }
-        }
-        GUI.enabled = true;
-        GUI.backgroundColor = Color.white;
-
-        if (!string.IsNullOrEmpty(_lastProceduralReport))
-        {
-            EditorGUILayout.Space(4);
-            EditorGUILayout.HelpBox(_lastProceduralReport, MessageType.Info);
-        }
+        pipelinePanel.Draw(cityManager, proceduralConfig, capabilities, DrawSubHeader, DrawActionButton);
     }
 
     // ── Inspector segmento (pannello destro) ───────────────────
@@ -1591,6 +1656,43 @@ public class CityBuilderWindow : EditorWindow
         CityBuildingSpawner.BlockFlattenReport report = CityBuildingSpawner.FlattenTerrainUnderBlocksConsolidated(cityManager);
         SceneView.RepaintAll();
         ShowResultDialog("Flatten Terrain - Blocchi & Lotti (Consolidato)", report.ToMultilineString());
+    }
+
+    /// <summary>
+    /// L'arredo vive sui marciapiedi: se nessun profilo della città li ha, propone di
+    /// aggiungerli ai profili usati e rigenera prima le mesh stradali.
+    /// </summary>
+    private void GenerateStreetFurniture()
+    {
+        string prefix = string.Empty;
+        if (!StreetFurnitureHost.HasSidewalks(cityManager))
+        {
+            List<RoadProfile> profiles = StreetFurnitureHost.GetUsedProfiles(cityManager);
+            var names = new List<string>();
+            foreach (RoadProfile profile in profiles) names.Add(profile.GetDisplayName());
+            bool add = EditorUtility.DisplayDialog(
+                "Arredo urbano",
+                "Le strade di questa città non hanno marciapiedi (sidewalkWidth = 0 nei profili " +
+                string.Join(", ", names) + "), quindi l'arredo non ha dove essere piazzato.\n\n" +
+                "Aggiungere marciapiedi e segnaletica a questi profili? (strade principali 4 m, locali 3 m, " +
+                "vicoli e autostrade senza). Le mesh stradali verranno rigenerate; l'operazione si può annullare.\n\n" +
+                "Nota: i lotti arretrano del marciapiede alla prossima rigenerazione degli isolati.",
+                "Aggiungi marciapiedi e genera", "Annulla");
+            if (!add) return;
+            int changed = CityBuilderMenu.AddDefaultSidewalks(profiles);
+            RoadMeshBuildResult roads = CityGenerationProgress.Run(
+                "Generazione mesh stradali",
+                "Costruzione di carreggiate, marciapiedi e segnaletica...",
+                () => CityRoadMeshGenerationHost.Build(cityManager));
+            prefix = "Profili aggiornati: " + changed + "\n" + roads.ToMultilineString() + "\n\n";
+        }
+
+        StreetFurnitureHost.Result furniture = CityGenerationProgress.Run(
+            "Arredo urbano",
+            "Piazzamento dell'arredo lungo i marciapiedi...",
+            () => StreetFurnitureHost.Build(cityManager));
+        ShowResultDialog("Arredo Urbano", prefix + furniture.ToMultilineString());
+        SceneView.RepaintAll();
     }
 
     private static void ShowResultDialog(string title, string message)

@@ -1,0 +1,87 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: c50638ce322248c45bf7d49bd5d9b4b2, type: 3}
+  m_Name: ModularBuildingKit_Example
+  m_EditorClassIdentifier: BSCCityBuilder.Runtime::BSCCityBuilder.Core.ModularBuildingKit
+  moduleWidth: 4
+  groundFloorHeight: 4.5
+  floorHeight: 3.5
+  minFrontModules: 2
+  maxFrontModules: 8
+  minDepthModules: 3
+  maxDepthModules: 6
+  combineMeshes: 1
+  styles:
+  - name: Palazzina in mattoni
+    weight: 1
+    heightRange: {x: 0, y: 30}
+    minFloors: 3
+    maxFloors: 8
+    groundFloor:
+    - prefab: {fileID: 1459673635741130899, guid: 4bf216029f80e194796c855f23d0335e, type: 3}
+      weight: 1
+    entrances:
+    - prefab: {fileID: 8222274411533141209, guid: 4634196081ef7144c8018044ad2c3ddc, type: 3}
+      weight: 1
+    facade:
+    - prefab: {fileID: 1609981699948523481, guid: f93046c2596356740a154da50c6da5ee, type: 3}
+      weight: 1
+    - prefab: {fileID: 7502873381212798501, guid: 2993fe96cb3ff6a4eac8f7dcf2ffceab, type: 3}
+      weight: 1
+    facadeVariation: 0.1
+    parapets:
+    - prefab: {fileID: 3406248846844280828, guid: 91c996eb7f95b134b901c3d604417b70, type: 3}
+      weight: 1
+    roofTiles:
+    - prefab: {fileID: 5633690891272241493, guid: 67b372f5ce286cf42ab3d4727d31f5cb, type: 3}
+      weight: 1
+    roofProps:
+    - prefab: {fileID: 662687777238500937, guid: a29899fb52051f74781b48bdb82d5cf4, type: 3}
+      weight: 0.5
+    - prefab: {fileID: 6863038693062998141, guid: bde9070241db79548b2172ae34ef9f97, type: 3}
+      weight: 1
+    roofPropDensity: 0.12
+    setbacks: []
+  - name: Torre per uffici
+    weight: 1
+    heightRange: {x: 25, y: 1000}
+    minFloors: 6
+    maxFloors: 80
+    groundFloor:
+    - prefab: {fileID: 3276075272836452602, guid: 2b58ee89861a3f34787d85b9b9f000bf, type: 3}
+      weight: 1
+    - prefab: {fileID: 1459673635741130899, guid: 4bf216029f80e194796c855f23d0335e, type: 3}
+      weight: 0.4
+    entrances:
+    - prefab: {fileID: 8222274411533141209, guid: 4634196081ef7144c8018044ad2c3ddc, type: 3}
+      weight: 1
+    facade:
+    - prefab: {fileID: 5022847900294494746, guid: 503704719d5e83841bd70a4345e525a1, type: 3}
+      weight: 1
+    - prefab: {fileID: 9078924912574485795, guid: 4810fc313ef1ba546905c2f48cf349ed, type: 3}
+      weight: 1
+    facadeVariation: 0.05
+    parapets:
+    - prefab: {fileID: 3406248846844280828, guid: 91c996eb7f95b134b901c3d604417b70, type: 3}
+      weight: 1
+    roofTiles:
+    - prefab: {fileID: 5633690891272241493, guid: 67b372f5ce286cf42ab3d4727d31f5cb, type: 3}
+      weight: 1
+    roofProps:
+    - prefab: {fileID: 6863038693062998141, guid: bde9070241db79548b2172ae34ef9f97, type: 3}
+      weight: 1
+    roofPropDensity: 0.2
+    setbacks:
+    - aboveHeight: 60
+      insetModules: 1
+    - aboveHeight: 120
+      insetModules: 2

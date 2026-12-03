@@ -16,8 +16,25 @@ public sealed class AmericanCityConfigEditorTools : ICityConfigEditorTools
     public void DrawTools(CityConfig config, CityManager manager)
     {
         AmericanCityConfig american = config as AmericanCityConfig;
+        if (american == null)
+        {
+            return;
+        }
+
+        if (GUILayout.Button(new GUIContent("Applica preset Manhattan",
+                "Isolati rettangolari ~160×107 m, avenue e street con marciapiedi e segnaletica, " +
+                "nessun vicolo né autostrada radiale. Crea i profili con sezione stradale se mancano."),
+                GUILayout.Height(28f)) &&
+            EditorUtility.DisplayDialog("Preset Manhattan",
+                "Sovrascrivere i parametri della griglia, delle zone e i profili stradali di questa config?",
+                "Applica", "Annulla"))
+        {
+            BSCCityBuilder.Editor.Tools.CityBuilderMenu.ApplyManhattanPreset(american);
+            GUIUtility.ExitGUI();
+        }
+
         CityData data = manager != null ? manager.GetCityData() : null;
-        if (american == null || data == null)
+        if (data == null)
         {
             return;
         }

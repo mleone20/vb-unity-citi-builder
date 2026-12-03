@@ -1,21 +1,25 @@
 # Project Guidelines
 
 ## Architecture
-This workspace folder is a module inside the larger Unity project rooted at d:/Unity/DevAmbient1.
-Prefer simple MonoBehaviour-driven implementations over adding new architectural layers unless the task explicitly requires them.
+This folder is the BSCCityBuilder module inside the Unity project rooted at d:/Unity/DevAmbient1.
+It is split into assemblies and namespaces; keep new code inside them:
+- `BSCCityBuilder.Runtime` (`Scripts/`): data model (`BSCCityBuilder.Core`), generation algorithms (`BSCCityBuilder.Generation`), plugin contracts (`BSCCityBuilder.Plugins`), `CityManager`, `CityRenderer`. It is compiled into player builds: every `UnityEditor` usage must be wrapped in `#if UNITY_EDITOR`.
+- `BSCCityBuilder.Editor` (`Editor/`): windows, inspectors, plugin registry, generation pipeline host, road mesh engines, spawner.
+- `BSCCityBuilder.Editor.Tests` (`Editor/Tests/`): NUnit EditMode tests.
+
+Generation steps are plugins discovered through `[CityPlugin]` and `TypeCache`; extend the system by adding a plugin or a `BlockLayoutOperation` asset rather than special-casing the core.
 
 ## Code Style
-Use C# scripts that fit Unity defaults: PascalCase types and methods, MonoBehaviour lifecycle methods, and serialized inspector-facing fields when designers need to wire references in the Editor.
-Do not introduce namespaces, asmdef files, or editor tooling abstractions unless the task requires them and the surrounding project is updated to support them.
-Keep changes compatible with the current single-assembly setup that builds into Assembly-CSharp.
+PascalCase types and methods, serialized inspector-facing fields when designers need to wire references.
+Inside `BSCCityBuilder.Editor.*` namespaces, qualify `UnityEditor.Editor` to avoid the type-vs-namespace clash.
+Comments and user-facing strings are in Italian.
+
+## Data and serialization
+`CityData` is a ScriptableObject: never rename serialized fields without `[FormerlySerializedAs]`.
+Use `CityData.GetNode/GetSegment/GetBlock/GetLot` (O(1) indexed) instead of `List.Find` in loops.
+Lots store the chosen prefab in `CityLot.assignedPrefab`; `assignedPrefabIndex` is a legacy fallback resolved through `ZoneType.GetLayoutPrefabEntries()`.
+Wrap multi-step edits in `CityManager.BeginBulkEdit` / `EndBulkEdit` (in a `finally`) to get one Undo step and the bulk spatial indices.
 
 ## Build And Test
-Target Unity Editor 6000.4.0f1.
-No project-local automated test setup was found for this module.
-When validating code changes, prefer Unity-safe checks: confirm scripts compile cleanly in the Editor and watch the Unity Console for serialization or missing-reference errors.
-Assume HDRP is part of the environment because the project depends on com.unity.render-pipelines.high-definition.
-
-## Conventions
-Prefer inspector-assigned references over hard-coded scene lookups when the object relationship is known in advance.
-When touching existing gameplay code, preserve the project's pragmatic component patterns such as direct GetComponent calls and small focused scripts instead of refactoring broadly.
-If you add new scripts under this workspace folder, keep them self-contained and safe for Unity serialization changes such as renaming public fields.
+Target Unity Editor 6000.4.0f1 with HDRP.
+Run the EditMode tests in `Editor/Tests` after changing generation code, and check that a player build still compiles after touching `Scripts/`.

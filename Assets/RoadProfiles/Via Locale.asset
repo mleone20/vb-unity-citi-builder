@@ -18,5 +18,22 @@ MonoBehaviour:
   debugColor: {r: 0.45, g: 0.65, b: 0.95, a: 1}
   intersectionClearanceRadius: 6
   blockInset: 2
+  useCrossSection: 0
+  lanesPerDirection: 1
+  oneWay: 0
+  laneWidth: 3.25
+  parkingLaneWidth: 0
+  bikeLaneWidth: 0
+  medianWidth: 0
+  sidewalkWidth: 3
+  curbHeight: 0.15
+  curbRadius: 4
+  sidewalkMaterial: {fileID: 2100000, guid: 959d7d3a1eae4ec4a9015ee4fafc8210, type: 2}
+  curbMaterial: {fileID: 2100000, guid: 92de5dd8cd53a6043a7e0cc1d9ca1a8d, type: 2}
+  markingMaterial: {fileID: 2100000, guid: bc55af3848d169a4f87c23e7ff90890c, type: 2}
+  centerLineMaterial: {fileID: 2100000, guid: 148fdd6465fa0b5468b280bfa596b008, type: 2}
+  laneMarkings: 1
+  crosswalks: 1
+  crosswalkWidth: 3.5
   meshMaterial: {fileID: 2100000, guid: a7078032eef7634438c528735892ea98, type: 2}
   description: Strada urbana di quartiere a doppio senso.

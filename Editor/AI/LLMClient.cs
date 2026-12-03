@@ -16,7 +16,9 @@ namespace BSCCityBuilder.AI
 /// </summary>
 public class LLMClient
 {
-    public const string DefaultBaseUrl = "http://100.105.213.67:11434";
+    // Endpoint OpenAI-compatibile locale. Per un server remoto impostare l'URL
+    // nella finestra delle impostazioni (salvato in EditorPrefs, non nel codice).
+    public const string DefaultBaseUrl = "http://localhost:11434";
     public const string DefaultChatCompletionsPath = "/v1/chat/completions";
     public const string DefaultModel = "local-model";
 

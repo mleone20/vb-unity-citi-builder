@@ -38,6 +38,9 @@ public static class CityBuildingSpawner
         public int prefabMissingMetadata;
         public int lotsOutOfFit;
         public int overlapsPrevented;
+        public int modularBuildings;
+        public int modularPieces;
+        public int modularMissingPieces;
 
         public string ToMultilineString()
         {
@@ -51,7 +54,11 @@ public static class CityBuildingSpawner
                 "Lotti con geometria non valida: " + lotsInvalidGeometry + "\n" +
                 "Prefab senza CityBuilderPrefab: " + prefabMissingMetadata + "\n" +
                 "Prefab fuori fit lotto (informativo): " + lotsOutOfFit + "\n" +
-                "Sovrapposizioni prefab evitate: " + overlapsPrevented;
+                "Sovrapposizioni prefab evitate: " + overlapsPrevented +
+                (modularBuildings > 0 || modularMissingPieces > 0
+                    ? "\nEdifici modulari: " + modularBuildings + " (" + modularPieces + " moduli"
+                      + (modularMissingPieces > 0 ? ", " + modularMissingPieces + " senza prefab" : "") + ")"
+                    : "");
         }
     }
 
@@ -180,6 +187,7 @@ public static class CityBuildingSpawner
         }
         var occupiedBuildingFootprints =
             new Dictionary<Vector2Int, List<Vector2[]>>();
+        var modularSession = new ModularBuildingBuilder.Session();
 
         for (int i = 0; i < cityData.blocks.Count; i++)
         {
@@ -196,9 +204,10 @@ public static class CityBuildingSpawner
                 report.blocksWithoutZoning++;
                 continue;
             }
+            if (block.zoning.IsOpenSpace) continue;
 
             List<GameObject> frontagePrefabs = CollectZonePrefabsWithMetadata(block.zoning);
-            if (frontagePrefabs.Count == 0)
+            if (frontagePrefabs.Count == 0 && block.zoning.modularKit == null)
             {
                 report.blocksWithoutPrefabs++;
                 report.prefabMissingMetadata++;
@@ -219,14 +228,40 @@ public static class CityBuildingSpawner
                     continue;
                 }
 
-                if (lot.assignedPrefabIndex < 0 || lot.assignedPrefabIndex >= frontagePrefabs.Count)
+                if (lot.IsModular)
                 {
-                    report.lotsOutOfFit++;
+                    Vector2[] modularFootprint = ModularBuildingBuilder.Footprint(lot);
+                    if (OverlapsAnySpawnFootprint(modularFootprint, occupiedBuildingFootprints))
+                    {
+                        report.overlapsPrevented++;
+                        continue;
+                    }
+                    GameObject building = ModularBuildingBuilder.Build(lot, blockParent, modularSession);
+                    if (building == null)
+                    {
+                        report.lotsOutOfFit++;
+                        continue;
+                    }
+                    RegisterSpawnFootprint(modularFootprint, occupiedBuildingFootprints);
+                    Undo.RegisterCreatedObjectUndo(building, "Spawn Modular Building");
+                    report.spawnedBuildings++;
                     continue;
                 }
 
                 // Ogni lotto spawna esclusivamente il prefab scelto in fase di generazione.
-                GameObject prefab = frontagePrefabs[lot.assignedPrefabIndex];
+                // Il riferimento diretto resta valido anche se la lista della zona
+                // viene modificata dopo la generazione; l'indice serve solo ai dati legacy.
+                GameObject prefab = lot.assignedPrefab != null
+                    ? lot.assignedPrefab
+                    : lot.assignedPrefabIndex >= 0 && lot.assignedPrefabIndex < frontagePrefabs.Count
+                        ? frontagePrefabs[lot.assignedPrefabIndex]
+                        : null;
+                if (lot.assignedPrefab == null &&
+                    (lot.assignedPrefabIndex < 0 || lot.assignedPrefabIndex >= frontagePrefabs.Count))
+                {
+                    report.lotsOutOfFit++;
+                    continue;
+                }
 
                 if (prefab == null)
                 {
@@ -305,6 +340,9 @@ public static class CityBuildingSpawner
             }
         }
 
+        report.modularBuildings = modularSession.stats.buildings;
+        report.modularPieces = modularSession.stats.pieces;
+        report.modularMissingPieces = modularSession.stats.missingPieces;
         Debug.Log("[CityBuildingSpawner] Spawn completato.\n" + report.ToMultilineString());
         return report;
     }
@@ -759,19 +797,10 @@ public static class CityBuildingSpawner
             return result;
         }
 
-        List<ZonePrefabSpawnEntry> entries = zone.GetValidPrefabEntries();
+        List<ZonePrefabSpawnEntry> entries = zone.GetLayoutPrefabEntries();
         for (int i = 0; i < entries.Count; i++)
         {
-            ZonePrefabSpawnEntry entry = entries[i];
-            if (entry == null || entry.prefab == null)
-            {
-                continue;
-            }
-
-            if (entry.prefab.GetComponent<CityBuilderPrefab>() != null)
-            {
-                result.Add(entry.prefab);
-            }
+            result.Add(entries[i].prefab);
         }
 
         return result;

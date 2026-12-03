@@ -52,6 +52,34 @@ public class ZoneTypeEditor : UnityEditor.Editor
         EditorGUILayout.PropertyField(blockLayoutProfile, new GUIContent("Block Layout Profile"));
 
         EditorGUILayout.Space();
+        EditorGUILayout.LabelField("Spazio aperto", EditorStyles.boldLabel);
+        SerializedProperty openSpaceTypeId = serializedObject.FindProperty("openSpaceTypeId");
+        EditorGUILayout.PropertyField(openSpaceTypeId, new GUIContent("Open Space Type Id",
+            "Es. \"park\": gli isolati di questa zona diventano spazi aperti, senza lotti né edifici."));
+        if (!string.IsNullOrWhiteSpace(openSpaceTypeId.stringValue))
+            EditorGUILayout.HelpBox(
+                "Zona di spazio aperto: rigenerando i lotti l'isolato diventa un'area '" + openSpaceTypeId.stringValue.Trim() +
+                "', riempita da 'Genera Spazi Aperti' con lo stile corrispondente dell'Open Space Set.",
+                MessageType.Info);
+
+        EditorGUILayout.Space();
+        EditorGUILayout.LabelField("Edifici modulari", EditorStyles.boldLabel);
+        SerializedProperty modularKit = serializedObject.FindProperty("modularKit");
+        EditorGUILayout.PropertyField(modularKit, new GUIContent("Modular Kit"));
+        if (modularKit.objectReferenceValue != null)
+        {
+            EditorGUILayout.PropertyField(serializedObject.FindProperty("modularShare"), new GUIContent("Quota modulare"));
+            EditorGUILayout.HelpBox(
+                "Gli edifici vengono composti dal kit fino all'altezza obiettivo del lotto. " +
+                "Dopo aver cambiato il kit rigenera i lotti, poi spawna gli edifici.",
+                MessageType.Info);
+        }
+        else if (GUILayout.Button("Crea kit modulare di esempio"))
+        {
+            modularKit.objectReferenceValue = CityBuilderMenu.CreateExampleModularKit();
+        }
+
+        EditorGUILayout.Space();
         EditorGUILayout.LabelField("Prefab Preview", EditorStyles.boldLabel);
         DrawPrefabThumbnails(buildingPrefabEntries);
 

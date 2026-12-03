@@ -146,6 +146,10 @@ public sealed class RoadMeshBuildResult
     public int roadsGenerated;
     public int junctionsGenerated;
     public int roundaboutsGenerated;
+    /// <summary>Oggetti di dettaglio (marciapiedi, cordoli, segnaletica).</summary>
+    public int detailMeshesGenerated;
+    public int sidewalkCornersGenerated;
+    public int crosswalksGenerated;
     public readonly List<string> messages = new List<string>();
 
     public string ToMultilineString()
@@ -157,6 +161,11 @@ public sealed class RoadMeshBuildResult
             "Giunzioni: " + junctionsGenerated,
             "Rotonde: " + roundaboutsGenerated
         };
+        if (detailMeshesGenerated > 0)
+        {
+            lines.Add("Dettagli: " + detailMeshesGenerated + " mesh, " + sidewalkCornersGenerated +
+                " angoli di marciapiede, " + crosswalksGenerated + " strisce pedonali");
+        }
         lines.AddRange(messages);
         return string.Join("\n", lines);
     }

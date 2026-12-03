@@ -61,8 +61,8 @@ Tutti i dati della città risiedono in un `CityData` (ScriptableObject).
 |---|---|
 | `CityNode` | Intersezione stradale (posizione Vector3 + ID segmenti connessi) |
 | `CitySegment` | Strada tra due nodi (retta o curva di Bézier) |
-| `CityBlock` | Isolato urbano (poligono + zona + lista lotti) |
-| `CityLot` | Lotto edificabile (vertici + centro + altezza + prefab assegnato) |
+| `CityBlock` | Isolato urbano (poligono delle mezzerie + area edificabile `buildableVertices` + zona + lista lotti) |
+| `CityLot` | Lotto edificabile (impronta rettangolare `vertices` + particella `parcelVertices` + centro + altezza + prefab assegnato) |
 
 ---
 
@@ -94,7 +94,7 @@ Per applicare le modifiche algoritmiche a una città già salvata è necessario 
 ### ZoneType
 Asset (`Assets/ZoneTypes/`) che definisce un distretto urbano:
 - colore di visualizzazione
-- altezza massima edifici
+- altezza base degli edifici (modulata dal modello delle altezze, vedi sotto)
 - lista di prefab edificio con pesi
 - nome display (es. `"Center"`, `"Residential"`)
 
@@ -104,6 +104,8 @@ Asset (`Assets/RoadProfiles/`) che definisce una categoria stradale:
 - materiali
 - raggio di clearance (per evitare sovrapposizioni)
 - gerarchia (Autostrada → Via Locale → Vicolo)
+- sezione stradale opzionale: corsie, sosta, ciclabile, spartitraffico, marciapiedi e segnaletica
+  (vedi *Sezione stradale e marciapiedi*)
 
 ### CityConfig
 
@@ -118,6 +120,286 @@ Le configurazioni incluse sono:
 Un nuovo tipo di città può derivare da `CityConfig`, sovrascrivere proprietà comuni come
 `PlanarizationMergeTolerance` e fornire i propri parametri serializzati.
 
+### Zoning per vicinanza
+
+Lo zoning americano parte dalle fasce attorno al centro (`zoneRings`) e le corregge con:
+
+- **Poli** (`zoningPoles`). Un polo senza zona è un centro di quartiere (stazione, piazza):
+  attorno ad esso le fasce valgono come vicino al centro, a partire da `peakPercent`. Un polo con
+  zona la impone nel suo raggio (porto, polo industriale, campus), con un bordo irregolare
+  deterministico; `strength` indica quanta parte del raggio copre.
+- **Zona di arteria** (`arterialZone`): gli isolati affacciati su strade principali o autostrade,
+  entro `arterialZoneMaxRadiusPercent`, diventano per esempio commerciali.
+- **Smussatura** (`zoningSmoothingIterations`, `zoningSmoothingThreshold`): un isolato prende la
+  zona che occupa la maggior parte del perimetro condiviso con i vicini, così spariscono le
+  zone "a macchia di leopardo". Poli e arterie non vengono smussati.
+- **Regole di conflitto** (`zoneConflictRules`): "se un isolato *zona* confina con *vicino*,
+  diventa *sostituta*" (per esempio residenziale accanto a industriale → verde). Senza sostituta
+  prende la zona prevalente tra gli altri vicini.
+
+Due isolati sono vicini se hanno un lato in comune. Gli isolati bloccati non cambiano mai zona.
+Gli algoritmi sono in `CityZoningUtility`, riusabili da altri plugin di zoning.
+
+### Altezze degli edifici
+
+Ogni lotto riceve un'altezza obiettivo (`CityLot.targetHeight`): l'altezza della zona moltiplicata
+per la vicinanza ai centri di densità, la larghezza della strada di affaccio, l'area della
+particella e una piccola variazione deterministica. I parametri sono nella sezione *Altezze
+edifici* del `CityData`; i centri di densità (`densityCenters`) sono compilati dal plugin di
+zoning con il centro città e i centri di quartiere.
+
+L'altezza obiettivo orienta la scelta del prefab (`heightSelectionInfluence`): a parità di peso
+vince il prefab di altezza più vicina. L'altezza del prefab è ricavata dai Renderer oppure da
+`CityBuilderPrefab.buildingHeightOverride`. `CityLot.buildingHeight` è l'altezza effettiva:
+quella del prefab assegnato, se nota, altrimenti quella obiettivo.
+
+### Terreno nella generazione
+
+Con `terrainAwareGeneration` attivo (sezione *Terreno nella generazione* del `CityData`) strade e
+lotti leggono i Terrain della scena; senza Terrain non cambia nulla.
+
+- **Strade** (generatore americano): un tratto di strada locale o vicolo più ripido di
+  `maxLocalRoadGradeDegrees` non viene costruito, così sui pendii restano le vie lungo le curve di
+  livello. Le strade principali restano per la connettività e, oltre `maxMainRoadGradeDegrees`,
+  vengono segnalate nel report. Con `useWaterLevel` i tratti sotto `waterLevel` non vengono
+  costruiti, tranne le autostrade (ponti).
+- **Lotti**: ogni lotto riceve la pendenza del terreno sotto l'impronta
+  (`CityLot.groundSlopeDegrees`). Con `steepLotMode = Discard` i lotti oltre
+  `maxBuildableSlopeDegrees` o sott'acqua vengono rimossi e l'area resta segnata nel blocco
+  (`steep`, `water`); con `Keep` restano e la pendenza è solo annotata.
+
+A runtime o nei test si può fornire un terreno diverso con
+`CityTerrain.OverrideSampler = new FunctionTerrainSampler((x, z) => ...)` (rimetterlo a `null`
+per tornare ai Terrain della scena).
+
+### Rete a crescita
+
+Con `roadLayout = Growth` nell'`AmericanCityConfig` la rete non è più una griglia ma cresce dal
+centro (`CityRoadGrowth`, ispirato a Parish & Müller):
+
+1. le autostrade partono dal centro e deviano leggermente verso le zone più dense;
+2. lungo autostrade e strade principali nascono nuove strade principali ogni `majorGridSpacing` metri;
+3. dalle strade principali e locali si diramano strade locali a ogni isolato; il lato dell'isolato è
+   `localStreetSpacing`, scalato da `centerStreetSpacingScale` / `edgeStreetSpacingScale` secondo la
+   densità (centro città e centri di quartiere dei `zoningPoles`);
+4. un tratto che incrocia una strada si ferma all'incrocio, un estremo vicino a un nodo o a una strada
+   si aggancia, angoli acuti e strade parallele troppo vicine vengono scartati;
+5. sui pendii i tratti ruotano verso le curve di livello; sull'acqua passano solo le autostrade
+   (vedi *Terreno nella generazione*);
+6. alla fine le strade senza uscita vengono potate (le autostrade restano).
+
+Raggio, seme, rotazione e numero di autostrade sono quelli della griglia; le regolazioni fini sono in
+`growthTuning`. Abbassando `growthTuning.maxSegments` con l'anteprima dal vivo aperta si vede la città
+crescere passo dopo passo. In modalità Growth i vicoli non vengono generati.
+
+L'algoritmo non dipende dall'editor e si può usare anche a runtime:
+
+```csharp
+var settings = config.CreateGrowthSettings();
+CityRoadGrowthResult result = CityRoadGrowth.Generate(settings, config.BuildDensityCenters(), terrainSampler);
+// result.nodes (posizioni) e result.edges (a, b, livello Highway/Major/Local)
+```
+
+### Sezione stradale e marciapiedi
+
+Un `RoadProfile` può descrivere la sezione completa della strada:
+
+| Campo | Significato |
+|---|---|
+| `useCrossSection` | se attivo, `roadWidth` viene calcolata da corsie + sosta + ciclabile + spartitraffico |
+| `lanesPerDirection`, `oneWay`, `laneWidth` | corsie (con `oneWay` è il numero totale) |
+| `parkingLaneWidth`, `bikeLaneWidth`, `medianWidth` | sosta e ciclabile per lato, spartitraffico centrale (0 = assente) |
+| `sidewalkWidth`, `curbHeight`, `curbRadius` | marciapiede per lato, altezza del cordolo, raggio del cordolo agli incroci |
+| `sidewalkMaterial`, `curbMaterial` | piano del marciapiede e faccia del cordolo (vuoto = materiale del marciapiede) |
+| `markingMaterial`, `centerLineMaterial` | strisce bianche e mezzeria (vuoto = nessuna segnaletica / bianco) |
+| `laneMarkings`, `crosswalks`, `crosswalkWidth` | linee di corsia, strisce pedonali |
+
+`roadWidth` resta la carreggiata da cordolo a cordolo; `TotalWidth` include i marciapiedi.
+Isolati e lotti arretrano di `BlockSideInset` = marciapiede + `blockInset`, quindi gli edifici
+non invadono mai il marciapiede.
+
+Il motore *City Builder Surface Mesher* genera, sotto `RoadDetails`, una mesh per tipo e materiale
+(`RoadDetailGeometry`, indipendente dall'editor):
+
+- **marciapiedi** rialzati con cordolo verso la strada; agli incroci gli angoli sono raccordati con
+  raggio `curbRadius` (ridotto se il tratto è troppo corto) e la superficie dell'incrocio si allarga
+  fino al raccordo; sul lato esterno delle curve un settore circolare chiude il marciapiede; nei vicoli
+  ciechi il marciapiede ha la testata;
+- **strisce pedonali** sui rami degli incroci con almeno 3 strade, subito dopo il raccordo, e **linea
+  di stop** sulle corsie in arrivo (circolazione a destra);
+- **segnaletica orizzontale**: mezzeria doppia continua (≥ 2 corsie per senso) o tratteggiata, linee
+  di corsia tratteggiate, linee continue a separare sosta e ciclabile, linee dello spartitraffico.
+
+Le rotonde non hanno ancora marciapiedi. I profili senza `sidewalkMaterial` e senza materiali di
+segnaletica producono solo la carreggiata, come prima.
+
+**Profili pronti:** *Setup → Road Profile con sezione* crea in `RoadProfiles/CrossSection` i profili
+Avenue (2+2 corsie, sosta, marciapiedi 5 m), Street (1+1, sosta, 4 m), Bike Street (ciclabile 1,8 m),
+Highway (3+3, spartitraffico, senza marciapiedi) e Alley (4,5 m, senso unico, senza segnaletica), con
+materiali base già assegnati. I profili esistenti non vengono toccati.
+
+### Arredo urbano
+
+Uno **Street Furniture Set** (*Create → City Builder → Street Furniture Set*) è una lista di regole che
+piazzano prefab lungo i marciapiedi generati dalla sezione stradale. Si assegna al CityManager nella
+sezione Strade della finestra del City Builder (**Arredo urbano**): *Genera Arredo Urbano* lo crea sotto
+`Generated Street Furniture`, e viene rigenerato anche da *Genera Mesh Strade*.
+
+Ogni regola ha un tipo di posizionamento:
+
+| Posizionamento | Dove | Esempi |
+|---|---|---|
+| `AlongSidewalk` | ogni `spacing` m lungo i tratti di marciapiede, lontano `endClearance` dagli angoli; lati `Both`, `Staggered` (sfalsati), `Left`, `Right` | lampioni, alberi, panchine, cestini |
+| `BlockCorner` | sul raccordo del cordolo di ogni angolo d'isolato | idranti, pali con nome via |
+| `JunctionApproach` | sul cordolo alla linea di stop di ogni ramo d'incrocio, lato del traffico in arrivo (o opposto, o entrambi) | semafori, cartelli di stop |
+
+e poi:
+
+- **filtri**: gerarchie stradali (`roadLevels`), profili specifici, marciapiede minimo, numero minimo di
+  strade nel nodo;
+- **posizione**: distanza laterale dal cordolo, dal centro del marciapiede o dal lato edifici, spostamento
+  lungo la strada;
+- **orientamento**: verso la strada, verso l'isolato, lungo la strada, verso il traffico in arrivo o casuale,
+  più rotazione fissa e casuale; scala casuale;
+- **densità e spazio**: probabilità e raggio occupato. Le regole agli incroci vengono piazzate per prime, poi
+  quelle lungo i marciapiedi; un oggetto troppo vicino a uno già piazzato viene scartato.
+
+Convenzione dei prefab: pivot al suolo e asse Z verso la carreggiata (per i semafori: verso i veicoli in
+arrivo, con il braccio lungo +X sopra la strada). Il piazzamento è deterministico (`seed` del set) e la
+parte di calcolo (`StreetFurniturePlanner`) non dipende dall'editor.
+
+*Setup → Arredo urbano di esempio* crea prefab segnaposto (lampione, albero, semaforo, idrante, panchina,
+cestino) e un set con regole tipiche, da usare come base per i prefab definitivi.
+
+Se i profili stradali della città non hanno marciapiede (`sidewalkWidth` = 0), *Genera Arredo Urbano*
+propone di aggiungerli: 4 m alle strade principali e 3 m a quelle locali. Poi rigenera le mesh delle strade
+e l'arredo.
+
+### Traffico
+
+Un **Traffic Set** (*Create → City Builder → Traffic Set*) piazza veicoli statici sulle corsie della rete.
+Le corsie sono quelle della sezione stradale dei RoadProfile, la circolazione è a destra. Si assegna al
+CityManager nella sezione Strade della finestra del City Builder (**Traffico**). *Genera Traffico* crea i
+veicoli sotto `Generated Traffic`, e il traffico viene rigenerato anche da *Genera Mesh Strade*.
+
+Ogni regola ha un tipo:
+- **`DrivingLanes`**: veicoli in marcia sulle corsie di marcia, nel verso giusto. Su ogni corsia che arriva
+  a un incrocio (3 o più strade) c'è una coda alla linea di stop, con probabilità `queueProbability` e al
+  più `maxQueue` veicoli. Il resto è sparso secondo `density` (veicoli ogni 100 m di corsia), con
+  `movingGap` di distanza.
+- **`ParkingLanes`**: auto in sosta sulle corsie di parcheggio (`parkingLaneWidth` > 0), a posti di
+  `vehicleLength + gap` occupati con probabilità `occupancy`, lontano `endClearance` dalle estremità.
+
+I veicoli restano tra le linee di stop dei due estremi di ogni tratto, quindi mai negli incroci o sulle
+strisce. Ogni regola filtra per gerarchia stradale (`roadLevels`) e ha piccole variazioni casuali di
+posizione e direzione.
+
+Convenzione dei prefab: pivot al suolo al centro del veicolo, +Z verso il muso. Il piazzamento è
+deterministico (`seed` del set) e la parte di calcolo (`TrafficPlanner`) non dipende dall'editor.
+
+*Setup → Traffico di esempio* crea veicoli segnaposto (berline di 5 colori, taxi, SUV, furgone, autobus) e
+un set con tre regole:
+- auto in marcia con code agli incroci;
+- autobus sulle strade principali;
+- auto in sosta.
+
+### Spazi aperti
+
+Un **Open Space Set** (*Create → City Builder → Open Space Set*) riempie le aree senza edifici: parchi,
+cortili, lotti liberi e il suolo attorno agli edifici. Si assegna al CityManager nella sezione Edifici della
+finestra del City Builder (**Spazi aperti**). *Genera Spazi Aperti* crea tutto sotto `Generated Open Space`.
+
+Ogni stile si applica alle aree dei blocchi con uno dei suoi `typeIds`. Vince il primo stile della lista
+che corrisponde. Tipi di area:
+
+| Tipo | Da dove viene |
+|---|---|
+| `courtyard`, `vacant` | suddivisione catastale: cortili interni e particelle troppo piccole per un edificio |
+| `park` (o altro) | isolati di una zona di spazio aperto (`Open Space Type Id` dello ZoneType) |
+| `water`, `steep` | lotti scartati dal terreno |
+| `block` | speciale: l'area edificabile di ogni isolato, cioè il suolo attorno agli edifici. Gli oggetti evitano lotti e altre aree |
+
+Uno stile definisce:
+- **Suolo**: materiale, quota sopra il terreno, scala della texture.
+- **Vialetti**: a croce, in diagonale o entrambi, allineati al lato più lungo dell'area, con larghezza e
+  materiale.
+- **Centro**: un oggetto (fontana, statua) con una piazza pavimentata attorno.
+- **Bordo**: siepi o recinzioni lungo il perimetro, con un varco dove arrivano i vialetti.
+- **Oggetti**:
+  - lungo i vialetti, rivolti verso il vialetto (panchine, lampioni, cestini);
+  - sparsi per densità (oggetti ogni 1000 m²), con distanze minime da bordo, vialetti, edifici e altri
+    oggetti.
+
+Convenzione dei prefab: pivot alla base. Per il bordo, larghezza lungo X e +Z verso l'esterno; per gli
+oggetti lungo i vialetti, +Z verso il vialetto.
+
+Il suolo viene unito in poche mesh per materiale. La composizione (`OpenSpacePlanner`) è deterministica e
+non dipende dall'editor.
+
+**Isolati-parco.** Uno ZoneType con `Open Space Type Id` (es. `park`) non genera lotti: alla rigenerazione,
+l'area edificabile dell'isolato diventa un'area di quel tipo. Per spargere parchi nella città americana,
+imposta nell'AmericanCityConfig **Park Zone** e **Park Block Share** (quota di isolati, con area minima e
+massima). L'estrazione è stabile per isolato.
+
+*Setup → Spazi aperti di esempio* crea:
+- siepe, cespuglio, fontana e materiali per prato e vialetti;
+- la zona **Parco**;
+- un set con stili per parco, cortile, lotto libero e suolo degli isolati.
+
+Riusa alberi, panchine, lampioni e cestini dell'arredo di esempio.
+
+### Edifici modulari
+
+Un **Modular Building Kit** (*Create → City Builder → Modular Building Kit*) compone gli edifici
+impilando moduli su una griglia regolare invece di usare prefab interi. Si assegna al campo
+**Modular Kit** di uno ZoneType.
+
+- **Griglia**: larghezza del modulo (es. 4 m), altezza del piano terra e dell'interpiano.
+- **Lotti**: moduli minimi e massimi sul fronte e in profondità. Una zona con kit e senza Block Layout
+  Profile usa la suddivisione catastale con particelle dimensionate sul kit. Ogni lotto è il rettangolo
+  più grande, in moduli interi, che entra nella particella. Con un profilo di layout, il kit viene usato
+  dall'operazione di suddivisione. Se la zona ha anche prefab interi, `modularShare` decide la quota di
+  lotti modulari; gli altri lotti ricevono un prefab.
+- **Stili**: ognuno ha un intervallo di altezze, un numero minimo e massimo di piani e i suoi pezzi:
+  - piano terra (vetrine, lobby) e ingresso, al centro del fronte su strada;
+  - facciata: un modulo principale per edificio, più una variazione per colonna;
+  - parapetti, coperture e oggetti sul tetto;
+  - gradoni (`setbacks`): oltre una quota la sagoma rientra di N moduli e la parte scoperta diventa
+    terrazza con parapetti.
+
+I piani sono `1 + round((altezza obiettivo − piano terra) / interpiano)`, quindi gli edifici seguono le
+altezze calcolate da *Altezze degli edifici*. Lo stile si sceglie in base all'altezza obiettivo del lotto.
+
+Convenzione dei pezzi:
+- facciate, piano terra, ingressi e parapetti: pivot in basso al centro della faccia esterna, +Z verso
+  l'esterno, larghezza lungo X;
+- coperture: pivot al centro della cella, alla quota del tetto;
+- oggetti sul tetto: pivot alla base.
+
+Con `combineMeshes` attivo, lo spawn unisce per materiale i pezzi composti solo da mesh, senza
+istanziarli, e aggiunge un BoxCollider con l'ingombro dell'edificio. Il risultato è pochi oggetti per
+edificio. I pezzi con altri componenti (LODGroup, luci, script) vengono istanziati come prefab.
+
+La composizione (`ModularBuildingPlanner`) è deterministica per lotto e non dipende dall'editor.
+
+*Setup → Kit di edifici modulari di esempio*, o il pulsante nell'inspector dello ZoneType, crea moduli
+segnaposto e un kit con due stili: palazzine in mattoni fino a 30 m e torri per uffici a gradoni.
+Dopo aver assegnato o cambiato il kit, **rigenera i lotti** e poi spawna gli edifici.
+
+### Isolati rettangolari e preset Manhattan
+
+La griglia americana accetta spaziature diverse per i due assi locali:
+
+- `majorGridSpacing` / `majorGridSpacingZ`: lato della cella principale in X e in Z (0 = come X);
+- `localStreetSpacing` / `localStreetSpacingZ`: distanza tra le strade locali parallele a Z e a X;
+- `localAvenueProfile`: profilo delle strade locali parallele a Z (le "avenue"); vuoto = `localStreetProfile`.
+
+Il pulsante **Applica preset Manhattan** (strumenti American City nella finestra del City Builder)
+imposta isolati da circa 160 × 107 m (avenue ogni 160 m lungo X, strade trasversali ogni 107 m lungo
+Z, celle principali 480 × 535 m), spaziatura uniforme dal centro al bordo, nessun vicolo e nessuna
+autostrada radiale (`highwayCount` ora può essere 0), e collega i profili Avenue/Street/Highway/Alley.
+Da codice: `config.ResetToManhattanDefaults()` imposta solo i numeri, senza toccare i profili.
+
 ---
 
 ## Strumenti Editor
@@ -130,9 +412,33 @@ Aprire la finestra principale: **Window → BSC City Builder**
 | **Blocks** | Lancio rilevamento isolati + visualizzazione |
 | **Zoning** | Assegnazione zona per isolato |
 | **Buildings** | Anteprima prefab e spawn manuale |
-| **Procedural Generation** | Esecuzione pipeline completa con progress bar |
+| **Procedural Generation** | Pipeline passo per passo, anteprima dal vivo e controlli di qualità |
 | **Tools** | Mesh stradale, appiattimento terreno, utility |
 | **Statistics** | Metriche città (nodi, segmenti, isolati, lotti) |
+
+### Pipeline e anteprima dal vivo
+
+La scheda **Procedurale** mostra i passi del plugin process attivo (strade, planarizzazione,
+isolati, zoning, lotti, controlli). Per ognuno indica:
+
+- lo stato: eseguito (verde), da rifare (giallo: è cambiato un passo precedente o la
+  configurazione), saltato (grigio), errore (rosso);
+- tempo impiegato e conteggi dopo il passo (nodi, segmenti, isolati, lotti);
+- avvisi ed errori, espandibili.
+
+**▶ da qui** riesegue il passo e i successivi, **solo** esegue soltanto quel passo: per esempio si
+cambia il profilo di layout e si rifanno solo i lotti, senza toccare strade e isolati. Il primo
+passo aggiunge alla rete esistente, quindi chiede conferma se la città non è vuota.
+
+Con **Anteprima dal vivo** attiva, ogni modifica della configurazione rigenera dopo ~0,3 s strade,
+isolati e zoning (lotti opzionali) in una città temporanea mai salvata, disegnata nella Scene View al
+posto di quella reale. **Applica alla città** sostituisce la rete stradale con quella dell'anteprima
+e riesegue i passi da *Rilevamento isolati* in poi, in un'unica operazione annullabile; gli isolati
+bloccati nella stessa posizione conservano i loro lotti.
+
+I **controlli di qualità** elencano nodi isolati, segmenti non validi, isolati degeneri, senza
+zoning o senza lotti e lotti degeneri. **Mostra** seleziona l'elemento e lo inquadra; clic
+successivi passano al seguente.
 
 ### Interazione Scene View
 L'overlay **Punti strada** nella Scene View espone sempre la modalità corrente e le azioni
@@ -168,7 +474,7 @@ Aggiungere il componente **`CityBuilderPrefab`** a ogni prefab edificio:
 
 Il sistema integra un client LLM locale per classificare automaticamente i prefab edificio.
 
-**Prerequisiti**: LM Studio in esecuzione su `http://localhost:11434` con un modello vision.
+**Prerequisiti**: un server OpenAI-compatibile (LM Studio, Ollama, …) con un modello vision. L'URL predefinito è `http://localhost:11434`; un server remoto si imposta in **LLM Client Settings** (salvato in EditorPrefs).
 
 **Workflow**:
 1. Aprire **Window → BSC City Builder AI → Bulk Classifier**
@@ -203,7 +509,11 @@ public class MyRoadPlugin : IRoadNetworkGenerationPlugin
 
 `CityGenerationContext` è per-esecuzione: non servono singleton per passare stato tra plugin.
 Un process plugin può implementare `ICityPipelineContributor` e restituire una sequenza ordinata di
-`ICityPipelineStep`.
+`ICityPipelineStep`. `CityStandardPipeline.CreateSteps` costruisce i passi standard e accetta
+factory per sostituire il generatore stradale o lo zoning (è ciò che fa `AmericanFullProcessPlugin`).
+I passi con gli id standard (`roads`, `blocks`, `zoning`, `lots`) abilitano l'anteprima dal vivo;
+i plugin senza passi dichiarati vengono mostrati come un passo unico e non hanno anteprima.
+`CityPipelineRunner.Run` esegue un intervallo di passi, anche con una lista di passi propria.
 
 ### Estensioni dell'editor
 
@@ -273,9 +583,9 @@ Incroci con differenza di quota significativa vengono considerati sovrappassi e 
 ### Pipeline di layout dei blocchi
 
 Un `BlockLayoutProfile` contiene una sequenza ordinata di asset `BlockLayoutOperation`. Il profilo
-puÃ² essere assegnato allo `ZoneType` e sostituito sul singolo `CityBlock`. Le operazioni built-in
-sono primitive combinabili (`Frontage`, `Grid Fill`, `Centered Reserved Area`, `Scatter`): concetti
-come un quartiere denso o un parco centrale sono quindi preset di asset e non modalitÃ  del core.
+può essere assegnato allo `ZoneType` e sostituito sul singolo `CityBlock`. Le operazioni built-in
+sono primitive combinabili (`Frontage`, `Grid Fill`, `Centered Reserved Area`, `Scatter`, `Subdivision`): concetti
+come un quartiere denso o un parco centrale sono quindi preset di asset e non modalità del core.
 
 Un'integrazione esterna aggiunge operazioni derivando `BlockLayoutOperation`. Il nuovo tipo appare
 automaticamente nel menu **+ Operazione** dell'Inspector del profilo:
@@ -294,6 +604,47 @@ public sealed class AcmeLayoutOperation : BlockLayoutOperation
     }
 }
 ```
+
+#### Area edificabile e suddivisione in particelle
+
+All'inizio della generazione dei lotti ogni blocco calcola la sua **area edificabile**
+(`CityBlock.buildableVertices`, disponibile anche in `BlockLayoutOperationContext.buildableArea`):
+il poligono delle mezzerie arretrato, lato per lato, di metà carreggiata della strada reale +
+`blockInset` del `RoadProfile` + 0,5 m di margine. Lati della stessa retta serviti da strade
+diverse producono un gradino; un lato più corto del suo arretramento sparisce. Se il blocco è
+troppo piccolo l'area resta vuota e i layout ricadono sulla verifica per lato. Il renderer la
+mostra come contorno interno del blocco (al posto dell'inset approssimato quando è selezionato).
+
+L'operazione **Subdivision** (`SubdivisionBlockLayoutOperation`, menu **+ Operazione** del profilo
+o *Create ▸ City Builder ▸ Layout Operations ▸ Subdivision*) taglia l'area edificabile come un
+piano di lottizzazione:
+
+1. sceglie come fronte un lato che dà sulla strada (preferendo la stessa strada del pezzo padre);
+2. se il pezzo è più profondo di `lotDepth × depthTolerance` stacca una striscia parallela alla strada;
+3. altrimenti, se è più largo di `lotWidth × widthTolerance`, lo divide perpendicolarmente;
+4. ogni particella affacciata su strada riceve il prefab che ci entra davvero (centrato sul fronte,
+   preferendo quelli che ne coprono almeno `minimumFill`); la scelta passa dal plugin di selezione
+   e usa il seed del blocco.
+
+I pezzi interni senza accesso alla strada diventano aree `courtyard` e le particelle in cui non
+entra nessun prefab aree `vacant` (disattivabili dall'Inspector). Ogni lotto conserva la forma della
+sua particella in `CityLot.parcelVertices`, mentre `vertices` resta il rettangolo dell'impronta
+`[frontL, frontR, backR, backL]` usato da spawner e renderer. `CityLotSubdivider.Subdivide` è
+pubblico: un'operazione esterna può riusare il taglio e scegliere i prefab a modo suo.
+
+### Seed per blocco
+
+Ogni scelta casuale del layout (prefab, gap, offset e rotazioni) usa il seed del blocco,
+`CityBlock.GetLayoutSeed(cityData.lotLayoutSeed)`. Il seed dipende dalla posizione del blocco
+(baricentro arrotondato al metro) e dalla sua variante (`seedOffset`), mai dall'ordine dei blocchi:
+aggiungere o rimuovere un blocco non cambia gli altri. Le operazioni di layout esterne trovano lo
+stesso valore in `BlockLayoutOperationContext.seed` e i plugin di selezione in
+`CityLotSelectionContext.blockSeed`.
+
+Dal pannello del blocco selezionato (tab Zone / Lotti) si passa a un'altra variante, si rigenera
+il singolo blocco o lo si blocca. Un nuovo rilevamento dei blocchi (`CityManager.ReplaceBlocks`)
+conserva zoning, override e variante dei blocchi rimasti nella stessa posizione; quelli bloccati
+conservano anche i lotti e vengono saltati da zoning e generazione lotti.
 
 Plugin built-in disponibili:
 

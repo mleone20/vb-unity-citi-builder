@@ -172,17 +172,17 @@ public class CityBlockEditor
         if (!manager.GetCityData().blocks.Count.Equals(0))
         {
             if (!EditorUtility.DisplayDialog("Conferma", 
-                "Ci sono già blocchi. Sovrascrivo?", "Sì", "No"))
+                "Ci sono già blocchi. Sovrascrivo?\n\nI blocchi che restano nella stessa posizione " +
+                "conservano zona, variante e override; quelli bloccati anche i lotti.", "Sì", "No"))
             {
                 return;
             }
-            manager.GetCityData().blocks.Clear();
         }
 
-        foreach (var vertexList in suggestedBlocks)
+        List<CityBlock> created = manager.ReplaceBlocks(suggestedBlocks);
+        foreach (CityBlock newBlock in created)
         {
-            CityBlock newBlock = manager.AddBlock(vertexList);
-            if (newBlock != null && defaultZoneType != null)
+            if (newBlock.zoning == null && defaultZoneType != null)
             {
                 manager.SetBlockZoning(newBlock.id, defaultZoneType);
             }

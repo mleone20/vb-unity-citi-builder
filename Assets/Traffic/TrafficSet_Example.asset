@@ -1,0 +1,78 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 66561911fd6a4fb43a81f66161d4ce2d, type: 3}
+  m_Name: TrafficSet_Example
+  m_EditorClassIdentifier: BSCCityBuilder.Runtime::BSCCityBuilder.Core.TrafficSet
+  seed: 1
+  rules:
+  - name: Auto in marcia
+    enabled: 1
+    prefabs:
+    - {fileID: 24190105100272836, guid: 0ac5d02062ae6b246a04de8e962588df, type: 3}
+    - {fileID: 6794056310699496678, guid: f3014734ef538be4ebd417840d515c14, type: 3}
+    - {fileID: 4998956825359126491, guid: 2e31255a144476c4589d898079ec7191, type: 3}
+    - {fileID: 1606852353859690578, guid: a5f237650396a9049b7263ef3ecb8b07, type: 3}
+    - {fileID: 3707799785396791277, guid: be7b42f412d9fd3409d77d16b7063fba, type: 3}
+    - {fileID: 2047725429328540885, guid: d91d90ea47a385044a5949630cd4f5de, type: 3}
+    - {fileID: 2047725429328540885, guid: d91d90ea47a385044a5949630cd4f5de, type: 3}
+    - {fileID: 897721107277921045, guid: 23da878a717f1a648baa20ce261bcd1a, type: 3}
+    - {fileID: 6513434761497775621, guid: 55f45e005efde1045a196dd7074e212a, type: 3}
+    placement: 0
+    roadLevels: 14
+    vehicleLength: 4.9
+    gap: 1.5
+    density: 1.2
+    movingGap: 10
+    queueProbability: 0.5
+    maxQueue: 4
+    occupancy: 0.6
+    endClearance: 4
+    lateralJitter: 0.15
+    yawJitter: 2
+  - name: Autobus
+    enabled: 1
+    prefabs:
+    - {fileID: 8147046282316253750, guid: a5e468abe4844c24c8b664169c4d45f5, type: 3}
+    placement: 0
+    roadLevels: 4
+    vehicleLength: 12
+    gap: 2
+    density: 0.12
+    movingGap: 30
+    queueProbability: 0
+    maxQueue: 4
+    occupancy: 0.6
+    endClearance: 4
+    lateralJitter: 0.15
+    yawJitter: 2
+  - name: Auto in sosta
+    enabled: 1
+    prefabs:
+    - {fileID: 24190105100272836, guid: 0ac5d02062ae6b246a04de8e962588df, type: 3}
+    - {fileID: 6794056310699496678, guid: f3014734ef538be4ebd417840d515c14, type: 3}
+    - {fileID: 4998956825359126491, guid: 2e31255a144476c4589d898079ec7191, type: 3}
+    - {fileID: 1606852353859690578, guid: a5f237650396a9049b7263ef3ecb8b07, type: 3}
+    - {fileID: 3707799785396791277, guid: be7b42f412d9fd3409d77d16b7063fba, type: 3}
+    - {fileID: 897721107277921045, guid: 23da878a717f1a648baa20ce261bcd1a, type: 3}
+    - {fileID: 6513434761497775621, guid: 55f45e005efde1045a196dd7074e212a, type: 3}
+    placement: 1
+    roadLevels: 6
+    vehicleLength: 4.9
+    gap: 1.3
+    density: 1
+    movingGap: 8
+    queueProbability: 0.5
+    maxQueue: 4
+    occupancy: 0.65
+    endClearance: 5
+    lateralJitter: 0.1
+    yawJitter: 1.5

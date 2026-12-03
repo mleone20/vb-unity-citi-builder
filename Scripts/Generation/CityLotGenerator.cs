@@ -18,7 +18,26 @@ public static class CityLotGenerator
 {
     // Evita che tolleranze geometriche, miter e patch di intersezione portino
     // il footprint dell'edificio a toccare visivamente la mesh stradale.
-    private const float LotSafetyMargin = 0.5f;
+    public const float LotSafetyMargin = 0.5f;
+
+    /// <summary>
+    /// Distanza minima dalla mezzeria per ogni lato del poligono (metà carreggiata
+    /// + marciapiede e blockInset del profilo + margine). Le strade curve usano la larghezza
+    /// del segmento reale.
+    /// </summary>
+    public static float[] GetEdgeRoadClearances(
+        CityData cityData, List<Vector3> polygon, float safetyMargin = LotSafetyMargin)
+    {
+        return BuildRoadClearances(cityData, polygon, safetyMargin);
+    }
+
+    /// <summary>Larghezza della carreggiata servita da ogni lato del poligono (m).</summary>
+    public static float[] GetEdgeRoadWidths(CityData cityData, List<Vector3> polygon)
+    {
+        var widths = new float[polygon != null ? polygon.Count : 0];
+        BuildRoadClearances(cityData, polygon, 0f, widths);
+        return widths;
+    }
 
     public static List<CityLot> GenerateLotsForBlock(
         CityBlock block,
@@ -33,6 +52,26 @@ public static class CityLotGenerator
         if (block.generatedLayoutAreas == null)
             block.generatedLayoutAreas = new List<CityBlockLayoutArea>();
         block.generatedLayoutAreas.Clear();
+        block.buildableVertices = CityBlockInset.ComputeBuildablePolygon(cityData, block);
+
+        // Zona di spazio aperto (parco, piazza): nessun lotto, l'intera area edificabile
+        // diventa un'area tipizzata che l'Open Space Set riempie.
+        if (zoning != null && zoning.IsOpenSpace)
+        {
+            List<Vector3> shape = block.buildableVertices != null && block.buildableVertices.Count >= 3
+                ? block.buildableVertices
+                : block.vertices;
+            if (shape != null && shape.Count >= 3)
+            {
+                block.generatedLayoutAreas.Add(new CityBlockLayoutArea
+                {
+                    typeId = zoning.openSpaceTypeId.Trim(),
+                    label = string.IsNullOrWhiteSpace(zoning.displayName) ? zoning.openSpaceTypeId : zoning.displayName,
+                    vertices = new List<Vector3>(shape)
+                });
+            }
+            return new List<CityLot>();
+        }
 
         if (layoutProfile != null)
         {
@@ -42,6 +81,8 @@ public static class CityLotGenerator
                 block = block,
                 zoneType = zoning,
                 blockIndex = blockIndex,
+                seed = block.GetLayoutSeed(cityData.lotLayoutSeed),
+                buildableArea = block.buildableVertices,
                 lotSelectionPlugin = lotSelectionPlugin
             };
             if (layoutProfile.operations != null)
@@ -54,13 +95,48 @@ public static class CityLotGenerator
                 }
             }
             block.generatedLayoutAreas.AddRange(operationContext.reservedAreas);
+            CityTerrain.FilterLots(cityData, block, operationContext.lots);
+            ApplyHeights(cityData, block, zoning, operationContext.lots);
             return operationContext.lots;
+        }
+
+        // Zona con kit modulare e senza profilo: suddivisione catastale con particelle
+        // dimensionate sul kit (gli edifici si compongono a moduli, non servono prefab).
+        if (zoning != null && zoning.modularKit != null && zoning.modularKit.styles != null
+            && zoning.modularKit.styles.Count > 0)
+        {
+            var modularContext = new BlockLayoutOperationContext
+            {
+                cityData = cityData,
+                block = block,
+                zoneType = zoning,
+                blockIndex = blockIndex,
+                seed = block.GetLayoutSeed(cityData.lotLayoutSeed),
+                buildableArea = block.buildableVertices,
+                lotSelectionPlugin = lotSelectionPlugin
+            };
+            CityLotSubdivider.Apply(modularContext, CityLotSubdivider.SettingsFor(zoning.modularKit), null, null);
+            block.generatedLayoutAreas.AddRange(modularContext.reservedAreas);
+            CityTerrain.FilterLots(cityData, block, modularContext.lots);
+            ApplyHeights(cityData, block, zoning, modularContext.lots);
+            return modularContext.lots;
         }
 
         // Default moderno per città senza un profilo esplicito: frontage interno
         // con footprint, clearance stradali e collisioni validate.
-        return GenerateFrontageLotsForBlock(
+        List<CityLot> lots = GenerateFrontageLotsForBlock(
             block, zoning, blockIndex, cityData, false, lotSelectionPlugin);
+        CityTerrain.FilterLots(cityData, block, lots);
+        ApplyHeights(cityData, block, zoning, lots);
+        return lots;
+    }
+
+    /// <summary>Altezza obiettivo ed effettiva di ogni lotto (vedi CityBuildingHeights).</summary>
+    public static void ApplyHeights(CityData cityData, CityBlock block, ZoneType zoning, List<CityLot> lots)
+    {
+        if (lots == null || lots.Count == 0) return;
+        CityHeightEvaluator heights = CityHeightEvaluator.ForBlock(cityData, block);
+        for (int i = 0; i < lots.Count; i++) heights.Apply(lots[i], zoning);
     }
 
     public static List<CityLot> GenerateFrontageLotsForBlock(
@@ -77,10 +153,14 @@ public static class CityLotGenerator
 
         float buildingHeight  = cityData.GetZoneHeight(zoning);
         List<Vector3> verts   = block.vertices;
-        Vector3 blockCenter   = block.GetCenter();
+        // Il verso di percorrenza del poligono indica da che parte sta l'interno:
+        // a differenza del baricentro dei vertici funziona anche per blocchi concavi.
+        float windingSign     = SignedAreaXZ(verts) >= 0f ? 1f : -1f;
+        int blockSeed         = block.GetLayoutSeed(cityData.lotLayoutSeed);
         int tempID            = 0;
         float[] edgeRoadClearances = BuildRoadClearances(
             cityData, verts, LotSafetyMargin);
+        CityHeightEvaluator heights = CityHeightEvaluator.ForBlock(cityData, block);
 
         // Raccolta candidati prefab con metadata valida.
         List<CityLotCandidate> candidates = CollectCandidates(zoning);
@@ -105,10 +185,7 @@ public static class CityLotGenerator
 
             Vector3 edgeDir = (edgeEnd - edgeStart).normalized;
             // Perpendicolare verso l'interno del blocco.
-            Vector3 perp    = new Vector3(-edgeDir.z, 0f, edgeDir.x);
-            Vector3 edgeMid = (edgeStart + edgeEnd) * 0.5f;
-            if (Vector3.Dot(perp, blockCenter - edgeMid) < 0f) perp = -perp;
-            Vector3 inward  = perp;
+            Vector3 inward  = new Vector3(-edgeDir.z, 0f, edgeDir.x) * windingSign;
             
             // Se il blocco è orientato verso l'esterno, inverte la direzione
             if (isExterior) inward = -inward;
@@ -131,8 +208,7 @@ public static class CityLotGenerator
                 }
                 else
                 {
-                    float gapNoise = Mathf.PerlinNoise(blockIndex * 0.13f + edgeIdx * 0.37f + lotIdx * 0.71f, 0.5f);
-                    gapNoise       = Mathf.Clamp01(gapNoise);
+                    float gapNoise = CitySeed.Value01(blockSeed, edgeIdx, lotIdx, 11);
                     lotGap         = Mathf.Lerp(cityData.gapMinimum, cityData.gapMaximum, gapNoise);
                 }
                 float posFrom = cursor + lotGap;
@@ -140,8 +216,11 @@ public static class CityLotGenerator
                 if (skipStep <= 0f) skipStep = 0.1f;
                 if (posFrom >= usableEnd) break;
 
+                float targetHeight = heights.Target(
+                    zoning, Vector3.Lerp(edgeStart, edgeEnd, Mathf.Clamp01(posFrom / edgeLength)));
                 int preferred = PickCandidateIndex(
-                    blockIndex, edgeIdx, lotIdx, candidates, zoning, lotSelectionPlugin);
+                    blockIndex, blockSeed, edgeIdx, lotIdx, candidates, zoning, lotSelectionPlugin,
+                    targetHeight, heights.HeightInfluence);
                 if (preferred < 0) break;
                 bool placed = false;
                 float acceptedEnd = posFrom;
@@ -190,6 +269,7 @@ public static class CityLotGenerator
                         buildingHeight = buildingHeight,
                         vertices = lotVerts,
                         lotGap = lotGap,
+                        assignedPrefab = candidates[prefabIndex].prefab,
                         assignedPrefabIndex = prefabIndex,
                         assignedSpawnRotation = rotation,
                         hasAssignedSpawnRotation = true
@@ -245,6 +325,7 @@ public static class CityLotGenerator
         float roadMargin = GetMaximumRoadSetback(context.cityData, polygon);
         int maximumRows = Mathf.Max(1, operation.maximumRows);
         float centerY = context.block.GetCenter().y;
+        CityHeightEvaluator heights = CityHeightEvaluator.ForBlock(context.cityData, context.block);
 
         var occupied = new List<Vector2[]>();
         if (context.lots != null)
@@ -278,11 +359,12 @@ public static class CityLotGenerator
                  w <= maxW - roadMargin - cellWidth * 0.5f;
                  w += cellWidth + Mathf.Max(0f, operation.columnGap), column++)
             {
-                int preferredIndex = PickCandidateIndex(
-                    context.blockIndex, 1000 + row, column, candidates,
-                    context.zoneType, context.lotSelectionPlugin);
                 Vector3 center = tangent * w + forward * d;
                 center.y = centerY;
+                int preferredIndex = PickCandidateIndex(
+                    context.blockIndex, context.seed, 1000 + row, column, candidates,
+                    context.zoneType, context.lotSelectionPlugin,
+                    heights.Target(context.zoneType, center), heights.HeightInfluence);
                 if (preferredIndex < 0 || preferredIndex >= candidates.Count)
                 {
                     continue;
@@ -316,6 +398,7 @@ public static class CityLotGenerator
                         buildingHeight = context.cityData.GetZoneHeight(context.zoneType),
                         vertices = lotVertices,
                         lotGap = operation.columnGap,
+                        assignedPrefab = candidates[candidateIndex].prefab,
                         assignedPrefabIndex = candidateIndex,
                         assignedSpawnRotation = rotation,
                         hasAssignedSpawnRotation = true
@@ -334,16 +417,28 @@ public static class CityLotGenerator
 
     private static float GetMaximumRoadSetback(CityData cityData, List<Vector3> polygon)
     {
-        float maxWidth = cityData.globalRoadWidth;
+        float fallback = cityData.globalRoadWidth * 0.5f + LotSafetyMargin;
+        return Mathf.Max(fallback, MaxOrDefault(BuildRoadClearances(cityData, polygon, LotSafetyMargin), fallback));
+    }
+
+    private static float MaxOrDefault(float[] values, float fallback)
+    {
+        if (values == null || values.Length == 0) return fallback;
+        float max = values[0];
+        for (int i = 1; i < values.Length; i++) max = Mathf.Max(max, values[i]);
+        return max;
+    }
+
+    private static float SignedAreaXZ(List<Vector3> polygon)
+    {
+        float area = 0f;
         for (int i = 0; i < polygon.Count; i++)
         {
-            CitySegment segment = cityData.FindSegmentBetweenPositions(
-                polygon[i], polygon[(i + 1) % polygon.Count],
-                Mathf.Max(2f, cityData.globalRoadWidth));
-            if (segment != null)
-                maxWidth = Mathf.Max(maxWidth, segment.GetConfiguredWidth(cityData.globalRoadWidth));
+            Vector3 a = polygon[i];
+            Vector3 b = polygon[(i + 1) % polygon.Count];
+            area += a.x * b.z - b.x * a.z;
         }
-        return maxWidth * 0.5f + LotSafetyMargin;
+        return area * 0.5f;
     }
 
     private static void GetBlockAxes(
@@ -422,7 +517,10 @@ public static class CityLotGenerator
 
         float buildingHeight = cityData.GetZoneHeight(zoning);
         List<Vector3> verts  = block.vertices;
-        float margin         = cityData.globalRoadWidth * 0.5f + LotSafetyMargin;
+        float[] edgeClearances = BuildRoadClearances(cityData, verts, LotSafetyMargin);
+        CityHeightEvaluator heights = CityHeightEvaluator.ForBlock(cityData, block);
+        int blockSeed = block.GetLayoutSeed(cityData.lotLayoutSeed);
+        float margin         = MaxOrDefault(edgeClearances, cityData.globalRoadWidth * 0.5f + LotSafetyMargin);
         int   tempID         = 0;
 
         List<CityLotCandidate> candidates = CollectCandidates(zoning);
@@ -480,17 +578,18 @@ public static class CityLotGenerator
         {
             for (float gx = minX + margin; gx < maxX - margin; gx += stepX)
             {
-                // Offset deterministico via Perlin noise.
-                float noiseX = Mathf.PerlinNoise(blockIndex * 0.17f + cellIdx * 0.43f, 0.25f) * 2f - 1f;
-                float noiseZ = Mathf.PerlinNoise(0.25f, blockIndex * 0.17f + cellIdx * 0.43f) * 2f - 1f;
+                // Offset deterministico derivato dal seed del blocco.
+                float noiseX = CitySeed.ValueSigned(blockSeed, cellIdx, 0, 21);
+                float noiseZ = CitySeed.ValueSigned(blockSeed, cellIdx, 0, 22);
                 float cx     = gx + noiseX * stepX * 0.3f;
                 float cz     = gz + noiseZ * stepZ * 0.3f;
 
                 Vector3 center = new Vector3(cx, centerY, cz);
 
                 // Prefab e rotazione (multipli di 90°, deterministici).
-                int preferredIndex = PickCandidateIndex(blockIndex, cellIdx, 0, candidates, zoning, lotSelectionPlugin);
-                int   angleSteps  = Mathf.Abs(blockIndex * 7 + cellIdx * 13) % 4;
+                int preferredIndex = PickCandidateIndex(blockIndex, blockSeed, cellIdx, 0, candidates, zoning, lotSelectionPlugin,
+                    heights.Target(zoning, center), heights.HeightInfluence);
+                int   angleSteps  = CitySeed.Hash(blockSeed, cellIdx, 23) & 3;
                 float angleDeg    = angleSteps * 90f;
                 Quaternion rot    = Quaternion.Euler(0f, angleDeg, 0f);
 
@@ -511,7 +610,7 @@ public static class CityLotGenerator
                         Vector3 backL  = center + rot * new Vector3(-hw, 0f,  hd);
                         List<Vector3> lotVerts = new List<Vector3> { frontL, frontR, backR, backL };
 
-                        if (!IsInsideBuildableArea(lotVerts, verts, margin)) continue;
+                        if (!IsInsideRoadClearances(lotVerts, verts, edgeClearances)) continue;
 
                         Vector2[] poly2D = ToXZ(frontL, frontR, backR, backL);
                         if (OverlapsAny(poly2D, occupied)) continue;
@@ -523,6 +622,7 @@ public static class CityLotGenerator
                             buildingHeight           = buildingHeight,
                             vertices                 = lotVerts,
                             lotGap                   = cityData.gapMinimum,
+                            assignedPrefab           = candidates[prefabIndex].prefab,
                             assignedPrefabIndex      = prefabIndex,
                             assignedSpawnRotation    = rot,
                             hasAssignedSpawnRotation = true
@@ -584,7 +684,7 @@ public static class CityLotGenerator
 
     // ── Selezione prefab ─────────────────────────────────────────────────────
 
-    private static List<CityLotCandidate> CollectCandidates(ZoneType zone)
+    internal static List<CityLotCandidate> CollectCandidates(ZoneType zone)
     {
         var result = new List<CityLotCandidate>();
         if (zone == null)
@@ -592,51 +692,45 @@ public static class CityLotGenerator
             return result;
         }
 
-        List<ZonePrefabSpawnEntry> entries = zone.GetValidPrefabEntries();
+        // Stessa lista usata da spawner e renderer per risolvere gli indici legacy.
+        List<ZonePrefabSpawnEntry> entries = zone.GetLayoutPrefabEntries();
         for (int i = 0; i < entries.Count; i++)
         {
             ZonePrefabSpawnEntry entry = entries[i];
-            if (entry == null || entry.prefab == null)
+            result.Add(new CityLotCandidate
             {
-                continue;
-            }
-
-            float weight = Mathf.Clamp01(entry.spawnProbability);
-            if (weight <= 0f)
-            {
-                continue;
-            }
-
-            GameObject go = entry.prefab;
-            CityBuilderPrefab meta = go.GetComponent<CityBuilderPrefab>();
-            if (meta != null)
-            {
-                result.Add(new CityLotCandidate
-                {
-                    prefab = go,
-                    meta = meta,
-                    weight = weight
-                });
-            }
+                prefab = entry.prefab,
+                meta = entry.prefab.GetComponent<CityBuilderPrefab>(),
+                weight = Mathf.Clamp01(entry.spawnProbability)
+            });
+            CityLotCandidate added = result[result.Count - 1];
+            added.height = added.meta != null ? added.meta.GetBuildingHeight() : 0f;
+            result[result.Count - 1] = added;
         }
         return result;
     }
 
-    private static int PickCandidateIndex(
+    internal static int PickCandidateIndex(
         int blockIdx,
+        int blockSeed,
         int edgeIdx,
         int lotIdx,
         List<CityLotCandidate> candidates,
         ZoneType zone,
-        ILotSelectionPlugin lotSelectionPlugin)
+        ILotSelectionPlugin lotSelectionPlugin,
+        float targetHeight = 0f,
+        float heightInfluence = 0f)
     {
         CityLotSelectionContext context = new CityLotSelectionContext
         {
             blockIndex = blockIdx,
+            blockSeed = blockSeed,
             edgeIndex = edgeIdx,
             lotIndex = lotIdx,
             zoneType = zone,
-            candidates = candidates
+            candidates = candidates,
+            targetHeight = targetHeight,
+            heightInfluence = heightInfluence
         };
 
         return (lotSelectionPlugin ?? new DefaultLotSelectionPlugin()).PickCandidateIndex(context);
@@ -746,31 +840,163 @@ public static class CityLotGenerator
         return true;
     }
 
+    /// <summary>
+    /// Calcola per ogni lato del poligono la distanza minima dalla mezzeria
+    /// stradale. I vertici del blocco che coincidono con nodi (o che stanno
+    /// sull'anello di una rotonda) delimitano i tratti: tutti i lati campionati
+    /// lungo una curva Bezier ereditano cosi' la larghezza del segmento reale,
+    /// invece di ricadere sulla larghezza globale.
+    /// </summary>
     private static float[] BuildRoadClearances(
         CityData cityData,
         List<Vector3> blockPolygon,
-        float safetyMargin)
+        float safetyMargin,
+        float[] widthsOut = null)
     {
         int edgeCount = blockPolygon != null ? blockPolygon.Count : 0;
         float[] clearances = new float[edgeCount];
+        if (edgeCount == 0) return clearances;
+
+        List<CityNode> roundabouts = CollectRoundabouts(cityData);
+        CityNode[] vertexNodes = MatchPolygonVerticesToNodes(cityData, blockPolygon, roundabouts);
+        bool anyMatch = false;
+        for (int i = 0; i < edgeCount; i++) anyMatch |= vertexNodes[i] != null;
+
         for (int edge = 0; edge < edgeCount; edge++)
         {
-            clearances[edge] = GetRoadClearanceForEdge(
-                cityData,
-                blockPolygon[edge],
-                blockPolygon[(edge + 1) % edgeCount],
-                safetyMargin);
+            Vector3 start = blockPolygon[edge];
+            Vector3 end = blockPolygon[(edge + 1) % edgeCount];
+            CityNode roundabout = FindRoundaboutForArcEdge(roundabouts, start, end);
+            CitySegment segment = null;
+            if (roundabout == null && cityData != null)
+            {
+                // Poligoni disegnati a mano: nessun vertice coincide con un nodo,
+                // quindi resta la ricerca per prossimita' sui due estremi.
+                segment = anyMatch
+                    ? FindSegmentForEdge(cityData, vertexNodes, edge)
+                    : cityData.FindSegmentBetweenPositions(start, end, Mathf.Max(2f, cityData.globalRoadWidth));
+            }
+            clearances[edge] = GetRoadClearance(cityData, roundabout, segment, safetyMargin);
+            if (widthsOut != null && edge < widthsOut.Length)
+                widthsOut[edge] = GetRoadWidth(cityData, roundabout, segment);
         }
         return clearances;
     }
 
-    private static float GetRoadClearanceForEdge(
+    private static List<CityNode> CollectRoundabouts(CityData cityData)
+    {
+        var result = new List<CityNode>();
+        if (cityData == null || cityData.nodes == null) return result;
+        for (int i = 0; i < cityData.nodes.Count; i++)
+        {
+            CityNode node = cityData.nodes[i];
+            if (node != null &&
+                node.junctionType != CityJunctionType.Standard &&
+                node.roundabout != null &&
+                node.connectedSegmentIDs != null &&
+                node.connectedSegmentIDs.Count >= 3)
+            {
+                result.Add(node);
+            }
+        }
+        return result;
+    }
+
+    private static CityNode[] MatchPolygonVerticesToNodes(
+        CityData cityData, List<Vector3> polygon, List<CityNode> roundabouts)
+    {
+        var result = new CityNode[polygon.Count];
+        if (cityData == null || cityData.nodes == null) return result;
+
+        // Griglia locale limitata all'AABB del blocco: una passata sui nodi,
+        // poi O(1) per vertice.
+        const float cellSize = 4f;
+        const float matchTolerance = 0.05f;
+        float minX = float.MaxValue, maxX = float.MinValue, minZ = float.MaxValue, maxZ = float.MinValue;
+        for (int i = 0; i < polygon.Count; i++)
+        {
+            minX = Mathf.Min(minX, polygon[i].x); maxX = Mathf.Max(maxX, polygon[i].x);
+            minZ = Mathf.Min(minZ, polygon[i].z); maxZ = Mathf.Max(maxZ, polygon[i].z);
+        }
+        var grid = new Dictionary<Vector2Int, List<CityNode>>();
+        for (int i = 0; i < cityData.nodes.Count; i++)
+        {
+            CityNode node = cityData.nodes[i];
+            if (node == null) continue;
+            Vector3 p = node.position;
+            if (p.x < minX - 1f || p.x > maxX + 1f || p.z < minZ - 1f || p.z > maxZ + 1f) continue;
+            Vector2Int key = new Vector2Int(Mathf.FloorToInt(p.x / cellSize), Mathf.FloorToInt(p.z / cellSize));
+            List<CityNode> bucket;
+            if (!grid.TryGetValue(key, out bucket)) grid[key] = bucket = new List<CityNode>();
+            bucket.Add(node);
+        }
+
+        for (int v = 0; v < polygon.Count; v++)
+        {
+            Vector3 point = polygon[v];
+            Vector2Int cell = new Vector2Int(Mathf.FloorToInt(point.x / cellSize), Mathf.FloorToInt(point.z / cellSize));
+            float best = matchTolerance;
+            for (int dx = -1; dx <= 1; dx++)
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                List<CityNode> bucket;
+                if (!grid.TryGetValue(new Vector2Int(cell.x + dx, cell.y + dz), out bucket)) continue;
+                for (int i = 0; i < bucket.Count; i++)
+                {
+                    float distance = FlatDistance(point, bucket[i].position);
+                    if (distance <= best)
+                    {
+                        best = distance;
+                        result[v] = bucket[i];
+                    }
+                }
+            }
+
+            if (result[v] == null)
+            {
+                for (int r = 0; r < roundabouts.Count; r++)
+                {
+                    if (IsOnRoundaboutRing(roundabouts[r], point))
+                    {
+                        result[v] = roundabouts[r];
+                        break;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static CitySegment FindSegmentForEdge(CityData cityData, CityNode[] vertexNodes, int edge)
+    {
+        int count = vertexNodes.Length;
+        CityNode from = null;
+        CityNode to = null;
+        for (int step = 0; step < count && from == null; step++)
+            from = vertexNodes[(edge - step + count) % count];
+        for (int step = 1; step <= count && to == null; step++)
+            to = vertexNodes[(edge + step) % count];
+        if (from == null || to == null || from == to || from.connectedSegmentIDs == null) return null;
+
+        for (int i = 0; i < from.connectedSegmentIDs.Count; i++)
+        {
+            CitySegment segment = cityData.GetSegment(from.connectedSegmentIDs[i]);
+            if (segment != null &&
+                ((segment.nodeA_ID == from.id && segment.nodeB_ID == to.id) ||
+                 (segment.nodeA_ID == to.id && segment.nodeB_ID == from.id)))
+            {
+                return segment;
+            }
+        }
+        return null;
+    }
+
+    private static float GetRoadClearance(
         CityData cityData,
-        Vector3 edgeStart,
-        Vector3 edgeEnd,
+        CityNode roundabout,
+        CitySegment segment,
         float safetyMargin)
     {
-        CityNode roundabout = FindRoundaboutForArcEdge(cityData, edgeStart, edgeEnd);
         if (roundabout != null)
         {
             float roundaboutInset = GetRoundaboutBlockInset(cityData, roundabout);
@@ -782,58 +1008,46 @@ public static class CityLotGenerator
         float fallbackWidth = cityData != null
             ? Mathf.Max(0.5f, cityData.globalRoadWidth)
             : 3f;
-        CitySegment segment = cityData != null
-            ? cityData.FindSegmentBetweenPositions(
-                edgeStart,
-                edgeEnd,
-                Mathf.Max(2f, fallbackWidth))
-            : null;
         float roadWidth = segment != null
             ? segment.GetConfiguredWidth(fallbackWidth)
             : fallbackWidth;
+        // Marciapiede + arretramento: i lotti iniziano dove finisce il marciapiede.
         float blockInset = segment != null && segment.roadProfile != null
-            ? Mathf.Max(0f, segment.roadProfile.blockInset)
+            ? segment.roadProfile.BlockSideInset
             : 0f;
         return roadWidth * 0.5f + blockInset + Mathf.Max(0f, safetyMargin);
     }
 
+    private static float GetRoadWidth(CityData cityData, CityNode roundabout, CitySegment segment)
+    {
+        if (roundabout != null) return Mathf.Max(2f, roundabout.roundabout.carriagewayWidth);
+        float fallbackWidth = cityData != null ? Mathf.Max(0.5f, cityData.globalRoadWidth) : 3f;
+        return segment != null ? segment.GetConfiguredWidth(fallbackWidth) : fallbackWidth;
+    }
+
     private static CityNode FindRoundaboutForArcEdge(
-        CityData cityData,
+        List<CityNode> roundabouts,
         Vector3 edgeStart,
         Vector3 edgeEnd)
     {
-        if (cityData == null || cityData.nodes == null)
+        for (int i = 0; i < roundabouts.Count; i++)
         {
-            return null;
-        }
-
-        for (int i = 0; i < cityData.nodes.Count; i++)
-        {
-            CityNode node = cityData.nodes[i];
-            int connections = node != null && node.connectedSegmentIDs != null
-                ? node.connectedSegmentIDs.Count
-                : 0;
-            if (node == null ||
-                node.junctionType == CityJunctionType.Standard ||
-                node.roundabout == null ||
-                connections < 3)
-            {
-                continue;
-            }
-
-            float centerlineRadius =
-                Mathf.Max(1f, node.roundabout.islandRadius) +
-                Mathf.Max(2f, node.roundabout.carriagewayWidth) * 0.5f;
-            float tolerance = Mathf.Max(0.15f, centerlineRadius * 0.025f);
-            float startRadius = FlatDistance(edgeStart, node.position);
-            float endRadius = FlatDistance(edgeEnd, node.position);
-            if (Mathf.Abs(startRadius - centerlineRadius) <= tolerance &&
-                Mathf.Abs(endRadius - centerlineRadius) <= tolerance)
+            CityNode node = roundabouts[i];
+            if (IsOnRoundaboutRing(node, edgeStart) && IsOnRoundaboutRing(node, edgeEnd))
             {
                 return node;
             }
         }
         return null;
+    }
+
+    private static bool IsOnRoundaboutRing(CityNode node, Vector3 point)
+    {
+        float centerlineRadius =
+            Mathf.Max(1f, node.roundabout.islandRadius) +
+            Mathf.Max(2f, node.roundabout.carriagewayWidth) * 0.5f;
+        float tolerance = Mathf.Max(0.15f, centerlineRadius * 0.025f);
+        return Mathf.Abs(FlatDistance(point, node.position) - centerlineRadius) <= tolerance;
     }
 
     private static float GetRoundaboutBlockInset(CityData cityData, CityNode node)
@@ -849,7 +1063,7 @@ public static class CityLotGenerator
             CitySegment segment = cityData.GetSegment(node.connectedSegmentIDs[i]);
             if (segment != null && segment.roadProfile != null)
             {
-                result = Mathf.Max(result, Mathf.Max(0f, segment.roadProfile.blockInset));
+                result = Mathf.Max(result, segment.roadProfile.BlockSideInset);
             }
         }
         return result;

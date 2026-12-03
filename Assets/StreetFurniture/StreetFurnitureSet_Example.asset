@@ -1,0 +1,154 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7c55e1bedb176b94380f75951987c434, type: 3}
+  m_Name: StreetFurnitureSet_Example
+  m_EditorClassIdentifier: BSCCityBuilder.Runtime::BSCCityBuilder.Core.StreetFurnitureSet
+  seed: 1
+  rules:
+  - name: Semafori
+    enabled: 1
+    prefabs:
+    - {fileID: 4031099139478074562, guid: f52b2dcce4564e542a1aa1d3552815f8, type: 3}
+    placement: 2
+    roadLevels: 6
+    onlyProfiles: []
+    minSidewalkWidth: 1.5
+    minNodeDegree: 3
+    spacing: 25
+    spacingJitter: 0
+    endClearance: 6
+    side: 0
+    lateral: 0
+    lateralOffset: 0.6
+    alongOffset: 0.3
+    approachSide: 0
+    facing: 3
+    yawOffset: 0
+    randomYaw: 0
+    scaleRange: {x: 1, y: 1}
+    probability: 1
+    clearanceRadius: 0.7
+  - name: Idranti
+    enabled: 1
+    prefabs:
+    - {fileID: 4033024295652983405, guid: 52a765245cbdc9548b7a3b4c41709070, type: 3}
+    placement: 1
+    roadLevels: 6
+    onlyProfiles: []
+    minSidewalkWidth: 1.5
+    minNodeDegree: 3
+    spacing: 25
+    spacingJitter: 0
+    endClearance: 6
+    side: 0
+    lateral: 0
+    lateralOffset: 0.7
+    alongOffset: 0
+    approachSide: 0
+    facing: 0
+    yawOffset: 0
+    randomYaw: 0
+    scaleRange: {x: 1, y: 1}
+    probability: 0.5
+    clearanceRadius: 0.5
+  - name: Lampioni
+    enabled: 1
+    prefabs:
+    - {fileID: 2558669527925309326, guid: a4f99a30be3a5294f927c57e2871bd04, type: 3}
+    placement: 0
+    roadLevels: 6
+    onlyProfiles: []
+    minSidewalkWidth: 1.5
+    minNodeDegree: 3
+    spacing: 30
+    spacingJitter: 0
+    endClearance: 8
+    side: 1
+    lateral: 0
+    lateralOffset: 0.5
+    alongOffset: 0
+    approachSide: 0
+    facing: 0
+    yawOffset: 0
+    randomYaw: 0
+    scaleRange: {x: 1, y: 1}
+    probability: 1
+    clearanceRadius: 1
+  - name: Alberi
+    enabled: 1
+    prefabs:
+    - {fileID: 2698585323785421580, guid: 4e68164dfb99a0f4f8c85c286a8fb213, type: 3}
+    placement: 0
+    roadLevels: 6
+    onlyProfiles: []
+    minSidewalkWidth: 3.5
+    minNodeDegree: 3
+    spacing: 10
+    spacingJitter: 0.1
+    endClearance: 10
+    side: 0
+    lateral: 0
+    lateralOffset: 1.3
+    alongOffset: 0
+    approachSide: 0
+    facing: 4
+    yawOffset: 0
+    randomYaw: 180
+    scaleRange: {x: 0.85, y: 1.15}
+    probability: 0.9
+    clearanceRadius: 2
+  - name: Panchine
+    enabled: 1
+    prefabs:
+    - {fileID: 5673035348793477105, guid: 19c84ccf401a94b47b38eb6dad13b7a6, type: 3}
+    placement: 0
+    roadLevels: 6
+    onlyProfiles: []
+    minSidewalkWidth: 4.5
+    minNodeDegree: 3
+    spacing: 45
+    spacingJitter: 0
+    endClearance: 12
+    side: 0
+    lateral: 2
+    lateralOffset: 1.2
+    alongOffset: 0
+    approachSide: 0
+    facing: 0
+    yawOffset: 0
+    randomYaw: 0
+    scaleRange: {x: 1, y: 1}
+    probability: 0.6
+    clearanceRadius: 1.2
+  - name: Cestini
+    enabled: 1
+    prefabs:
+    - {fileID: 4041832475590083140, guid: 2b075cf7773c69949aeb8abc14955f2a, type: 3}
+    placement: 0
+    roadLevels: 6
+    onlyProfiles: []
+    minSidewalkWidth: 1.5
+    minNodeDegree: 3
+    spacing: 60
+    spacingJitter: 0
+    endClearance: 6
+    side: 0
+    lateral: 0
+    lateralOffset: 0.6
+    alongOffset: 0
+    approachSide: 0
+    facing: 0
+    yawOffset: 0
+    randomYaw: 0
+    scaleRange: {x: 1, y: 1}
+    probability: 0.7
+    clearanceRadius: 0.5

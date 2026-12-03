@@ -11,7 +11,7 @@ using BSCCityBuilder.Editor.Plugins;
 namespace BSCCityBuilder.Editor.Plugins.Default
 {
 [CityPlugin("bsc.process.american-full", "American Full Process", CityPluginCategory.Process, "Preset completo: road network + planarization + block detection + zoning + lot generation.")]
-public class AmericanFullProcessPlugin : ICityProcessPlugin, ICityProcessPluginEditorUI, ICityProcessCapabilities
+public class AmericanFullProcessPlugin : ICityProcessPlugin, ICityProcessPluginEditorUI, ICityProcessCapabilities, ICityPipelineContributor
 {
     public CityProcessCapabilities Capabilities => CityProcessCapabilities.All;
     public string ConfigurationLabel => "American City Config";
@@ -65,89 +65,25 @@ public class AmericanFullProcessPlugin : ICityProcessPlugin, ICityProcessPluginE
             return total;
         }
 
-        CityPluginSettings settings = CityPluginSettingsEditorUtility.GetOrCreateSettings();
-
-        ILotSelectionPlugin lotSelection = CityPluginRegistry.Create<ILotSelectionPlugin>(CityPluginCategory.LotSelection, settings.GetActivePluginId(CityPluginCategory.LotSelection));
-        context.lotSelectionPlugin = lotSelection;
-
         context.config = cfg;
-
-        CityGenerationProgress.Report(0.04f, "Generazione della rete stradale...");
-        IRoadNetworkGenerationPlugin road = new AmericanRoadNetworkPlugin();
-        total.Merge(road.GenerateRoadNetwork(context));
-
-        if (settings.runPlanarizationInFullGeneration)
-        {
-            CityGenerationProgress.Report(0.28f, "Planarizzazione delle intersezioni...");
-            IRoadPlanarizationPlugin planarization = CityPluginRegistry.Create<IRoadPlanarizationPlugin>(CityPluginCategory.RoadPlanarization, settings.GetActivePluginId(CityPluginCategory.RoadPlanarization));
-            if (planarization != null)
-            {
-                total.Merge(planarization.PlanarizeRoads(context));
-            }
-        }
-
-        CityGenerationProgress.Report(0.43f, "Preparazione del rilevamento blocchi...");
-        Undo.RecordObject(cityData, "Generate All: Clear Blocks");
-        foreach (CityBlock block in cityData.blocks)
-        {
-            if (block != null)
-            {
-                block.lotIDs.Clear();
-            }
-        }
-        cityData.blocks.Clear();
-        cityData.lots.Clear();
-        EditorUtility.SetDirty(cityData);
-
-        CityGenerationProgress.Report(0.5f, "Rilevamento dei blocchi...");
-        IBlockDetectionPlugin blockDetection = CityPluginRegistry.Create<IBlockDetectionPlugin>(CityPluginCategory.BlockDetection, settings.GetActivePluginId(CityPluginCategory.BlockDetection));
-        List<List<Vector3>> detected = blockDetection != null ? blockDetection.DetectBlocks(context) : new List<List<Vector3>>();
-        for (int i = 0; i < detected.Count; i++)
-        {
-            context.manager.AddBlock(detected[i]);
-        }
-        total.blocksDetected += detected.Count;
-
-        CityGenerationProgress.Report(0.66f, "Assegnazione dello zoning...");
-        IZoningAssignmentPlugin zoning = new AmericanZoningPlugin();
-        total.Merge(zoning.AssignZoning(context));
-
-        ILotLayoutPlugin lotLayout = CityPluginRegistry.Create<ILotLayoutPlugin>(CityPluginCategory.LotLayout, settings.GetActivePluginId(CityPluginCategory.LotLayout));
-        if (lotLayout != null)
-        {
-            int lotsGenerated = 0;
-            cityData.lots.Clear();
-            for (int i = 0; i < cityData.blocks.Count; i++)
-            {
-                float blockProgress = cityData.blocks.Count > 0 ? (float)i / cityData.blocks.Count : 1f;
-                CityGenerationProgress.Report(
-                    Mathf.Lerp(0.76f, 0.98f, blockProgress),
-                    "Generazione lotti: blocco " + (i + 1) + " di " + cityData.blocks.Count);
-                CityBlock block = cityData.blocks[i];
-                if (block == null)
-                {
-                    continue;
-                }
-
-                block.lotIDs.Clear();
-                List<CityLot> generated = lotLayout.GenerateLotsForBlock(context, block, i);
-                for (int l = 0; l < generated.Count; l++)
-                {
-                    CityLot lot = generated[l];
-                    lot.id = cityData.GetNextLotID();
-                    cityData.lots.Add(lot);
-                    block.lotIDs.Add(lot.id);
-                    lotsGenerated++;
-                }
-            }
-
-            total.lotsGenerated += lotsGenerated;
-            EditorUtility.SetDirty(cityData);
-        }
-
-        CityGenerationValidator.AppendWarnings(cityData, total);
+        context.cityData = cityData;
+        total.Merge(CityGenerationPipelineHost.ExecutePipeline(context, CreatePipelineSteps(context)));
         SceneView.RepaintAll();
         return total;
+    }
+
+    /// <summary>
+    /// Passi della pipeline americana: rete a griglia e zoning ad anelli del
+    /// plugin, gli altri passi dai plugin attivi nelle impostazioni.
+    /// </summary>
+    public IEnumerable<ICityPipelineStep> CreatePipelineSteps(CityGenerationContext context)
+    {
+        CityPluginSettings settings = CityPluginSettingsEditorUtility.GetOrCreateSettings();
+        return CityStandardPipeline.CreateSteps(
+            settings,
+            settings.runPlanarizationInFullGeneration,
+            () => new AmericanRoadNetworkPlugin(),
+            () => new AmericanZoningPlugin());
     }
 }
 

@@ -29,7 +29,9 @@ public static class CityBlockDetector
                 int to = pair.Value[i];
                 if (visited.Contains(DirectedKey(from, to))) continue;
                 List<int> face = TraceFace(from, to, adjacency, visited, safetyLimit);
-                if (face == null || face.Count < 3 || SignedArea(face, nodes) <= MinimumFaceArea) continue;
+                if (face == null) continue;
+                face = RemoveSpurs(face);
+                if (face.Count < 3 || SignedArea(face, nodes) <= MinimumFaceArea) continue;
 
                 List<Vector3> boundary = BuildBoundary(face, data, nodes, segments);
                 if (boundary.Count >= 3 && Mathf.Abs(SignedArea(boundary)) > MinimumFaceArea)
@@ -132,8 +134,10 @@ public static class CityBlockDetector
         {
             if (!visited.Add(DirectedKey(from, to))) return null;
             face.Add(from);
+            // Un nodo con un solo vicino è un vicolo cieco: la faccia torna indietro
+            // lungo la stessa strada (next == from) e lo sperone viene rimosso dopo.
             List<int> neighbors;
-            if (!adjacency.TryGetValue(to, out neighbors) || neighbors.Count < 2) return null;
+            if (!adjacency.TryGetValue(to, out neighbors) || neighbors.Count == 0) return null;
             int incoming = neighbors.IndexOf(from);
             if (incoming < 0) return null;
             int next = neighbors[(incoming - 1 + neighbors.Count) % neighbors.Count];
@@ -142,6 +146,32 @@ public static class CityBlockDetector
             if (from == startFrom && to == startTo) return face;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Rimuove dal ciclo gli speroni prodotti dalle strade senza uscita
+    /// (sequenze A, B, A), anche annidati e a cavallo dell'inizio del ciclo.
+    /// Gli speroni hanno area nulla, quindi la forma dell'isolato non cambia.
+    /// </summary>
+    private static List<int> RemoveSpurs(List<int> face)
+    {
+        var result = new List<int>(face.Count);
+        for (int i = 0; i < face.Count; i++)
+        {
+            int id = face[i];
+            if (result.Count >= 2 && result[result.Count - 2] == id) result.RemoveAt(result.Count - 1);
+            else if (result.Count == 0 || result[result.Count - 1] != id) result.Add(id);
+        }
+
+        while (result.Count >= 3)
+        {
+            int n = result.Count;
+            if (result[n - 1] == result[0]) { result.RemoveAt(n - 1); continue; }
+            if (result[n - 1] == result[1]) { result.RemoveAt(n - 1); result.RemoveAt(0); continue; }
+            if (result[n - 2] == result[0]) { result.RemoveAt(n - 1); result.RemoveAt(n - 2); continue; }
+            break;
+        }
+        return result;
     }
 
     public static List<Vector3> BuildBoundaryForNodeCycle(

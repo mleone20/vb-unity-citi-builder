@@ -39,6 +39,11 @@ public sealed class CityBuilderSetupWindow : EditorWindow
             CityBuilderMenu.SetupDefaultRoadProfiles);
 
         DrawAction(
+            "Road Profile con sezione",
+            "Crea Avenue, Street, Bike Street, Highway e Alley con corsie, marciapiedi, segnaletica e materiali base.",
+            CityBuilderMenu.SetupCrossSectionRoadProfilesMenu);
+
+        DrawAction(
             "Plugin Settings",
             "Crea o seleziona l'asset delle impostazioni plugin.",
             CityBuilderMenu.SetupPluginSettings);
@@ -55,6 +60,26 @@ public sealed class CityBuilderSetupWindow : EditorWindow
             "Prefab e dati di esempio",
             "Crea materiali, prefab dimostrativi e collegamenti ai ZoneType.",
             CityBuilderMenu.CreateExamplePrefabsAndZoneData);
+
+        DrawAction(
+            "Arredo urbano di esempio",
+            "Crea prefab segnaposto (lampione, albero, semaforo, idrante, panchina, cestino) e uno Street Furniture Set con regole tipiche.",
+            CityBuilderMenu.CreateExampleStreetFurnitureMenu);
+
+        DrawAction(
+            "Traffico di esempio",
+            "Crea veicoli segnaposto (berline, taxi, SUV, furgone, autobus) e un Traffic Set con auto in marcia, code agli incroci e auto in sosta.",
+            CityBuilderMenu.CreateExampleTrafficMenu);
+
+        DrawAction(
+            "Spazi aperti di esempio",
+            "Crea siepi, cespugli, fontana, materiali per prato e vialetti, la zona 'Parco' e un Open Space Set con stili per parco, cortile, lotto libero e suolo degli isolati.",
+            CityBuilderMenu.CreateExampleOpenSpaceMenu);
+
+        DrawAction(
+            "Kit di edifici modulari di esempio",
+            "Crea moduli segnaposto da 4 m (facciate, vetrine, ingresso, parapetti, tetto) e un Modular Building Kit con due stili. Assegnalo a uno ZoneType.",
+            CityBuilderMenu.CreateExampleModularKitMenu);
 
         EditorGUILayout.EndScrollView();
     }

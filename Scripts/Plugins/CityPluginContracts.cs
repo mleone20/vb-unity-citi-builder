@@ -185,15 +185,23 @@ public struct CityLotCandidate
     public GameObject prefab;
     public CityBuilderPrefab meta;
     public float weight;
+    /// <summary>Altezza del prefab in metri (0 = ignota).</summary>
+    public float height;
 }
 
 public struct CityLotSelectionContext
 {
     public int blockIndex;
+    /// <summary>Seed stabile del blocco: non cambia se i blocchi vengono riordinati.</summary>
+    public int blockSeed;
     public int edgeIndex;
     public int lotIndex;
     public ZoneType zoneType;
     public List<CityLotCandidate> candidates;
+    /// <summary>Altezza obiettivo del lotto (0 = nessuna preferenza).</summary>
+    public float targetHeight;
+    /// <summary>Quanto l'altezza obiettivo deve pesare sulla scelta (0–1).</summary>
+    public float heightInfluence;
 }
 
 public interface IRoadNetworkGenerationPlugin

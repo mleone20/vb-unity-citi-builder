@@ -25,6 +25,10 @@ public class CityData : ScriptableObject
     [Header("Lotti e Edifici")]
     [SerializeField] public List<CityLot> lots = new List<CityLot>();
     
+    [Header("Seed")]
+    [Tooltip("Seed globale del layout dei lotti. Ogni blocco ne deriva il proprio dalla sua posizione.")]
+    [SerializeField] public int lotLayoutSeed = 0;
+
     [Header("Parametri Globali")]
     [Range(1f, 10f)] [SerializeField] public float globalRoadWidth = 3.0f;
     
@@ -52,6 +56,58 @@ public class CityData : ScriptableObject
     private int nextLotID = 0;
     [System.NonSerialized] private bool idCountersInitialized;
 
+    // Indici id -> posizione nella lista. Vengono validati a ogni accesso,
+    // quindi restano corretti anche dopo Undo o modifiche dirette alle liste.
+    [System.NonSerialized] private Dictionary<int, int> nodeIndexById;
+    [System.NonSerialized] private Dictionary<int, int> segmentIndexById;
+    [System.NonSerialized] private Dictionary<int, int> blockIndexById;
+    [System.NonSerialized] private Dictionary<int, int> lotIndexById;
+
+    [Header("Terreno nella generazione")]
+    [Tooltip("Strade e lotti tengono conto di pendenze e acqua dei Terrain in scena (nessun effetto senza Terrain).")]
+    public bool terrainAwareGeneration = true;
+
+    [Tooltip("Pendenza massima di strade locali e vicoli: oltre non vengono costruite.")]
+    [Range(1f, 45f)] public float maxLocalRoadGradeDegrees = 10f;
+
+    [Tooltip("Pendenza oltre cui strade principali e autostrade vengono segnalate (restano per la connettività).")]
+    [Range(1f, 45f)] public float maxMainRoadGradeDegrees = 7f;
+
+    [Tooltip("Pendenza massima del terreno sotto un edificio.")]
+    [Range(1f, 60f)] public float maxBuildableSlopeDegrees = 20f;
+
+    [Tooltip("Cosa fare dei lotti più ripidi di maxBuildableSlopeDegrees.")]
+    public BSCCityBuilder.Generation.CitySteepLotMode steepLotMode = BSCCityBuilder.Generation.CitySteepLotMode.Discard;
+
+    [Tooltip("Considera sott'acqua i punti del terreno sotto waterLevel: niente strade locali né lotti.")]
+    public bool useWaterLevel = false;
+    public float waterLevel = 0f;
+
+    [Header("Altezze edifici")]
+    [Tooltip("Calcola un'altezza obiettivo per lotto (centri, strada di affaccio, area) invece di usare solo quella della zona.")]
+    public bool variableBuildingHeights = true;
+
+    [Tooltip("Centri di densità. Compilati dal plugin di zoning (centro città e centri di quartiere).")]
+    public List<CityDensityCenter> densityCenters = new List<CityDensityCenter>();
+
+    [Tooltip("Moltiplicatore dell'altezza al centro di densità.")]
+    [Range(0.5f, 6f)] public float centerHeightMultiplier = 2.5f;
+
+    [Tooltip("Moltiplicatore dell'altezza fuori dal raggio dei centri.")]
+    [Range(0.2f, 2f)] public float edgeHeightMultiplier = 0.7f;
+
+    [Tooltip("Quanto conta la larghezza della strada di affaccio (strade larghe → edifici più alti).")]
+    [Range(0f, 1f)] public float roadWidthHeightInfluence = 0.35f;
+
+    [Tooltip("Quanto conta l'area del lotto (lotti grandi → edifici più alti).")]
+    [Range(0f, 1f)] public float lotAreaHeightInfluence = 0.25f;
+
+    [Tooltip("Variazione casuale deterministica dell'altezza (frazione).")]
+    [Range(0f, 0.5f)] public float heightNoise = 0.15f;
+
+    [Tooltip("Quanto l'altezza obiettivo orienta la scelta dei prefab (0 = solo i pesi della zona).")]
+    [Range(0f, 1f)] public float heightSelectionInfluence = 0.6f;
+
     /// <summary>
     /// Clona questo CityData (per salvataggi backup)
     /// </summary>
@@ -60,6 +116,7 @@ public class CityData : ScriptableObject
         CityData clone = ScriptableObject.CreateInstance<CityData>();
         
         clone.palette = this.palette;
+        clone.lotLayoutSeed = this.lotLayoutSeed;
         clone.globalRoadWidth = this.globalRoadWidth;
         clone.defaultRoadProfile = this.defaultRoadProfile;
         
@@ -75,6 +132,21 @@ public class CityData : ScriptableObject
         clone.roadTerrainFalloff = this.roadTerrainFalloff;
         clone.roadTerrainWidthMultiplier = this.roadTerrainWidthMultiplier;
         clone.roadTerrainBlendStrength = this.roadTerrainBlendStrength;
+        clone.terrainAwareGeneration = this.terrainAwareGeneration;
+        clone.maxLocalRoadGradeDegrees = this.maxLocalRoadGradeDegrees;
+        clone.maxMainRoadGradeDegrees = this.maxMainRoadGradeDegrees;
+        clone.maxBuildableSlopeDegrees = this.maxBuildableSlopeDegrees;
+        clone.steepLotMode = this.steepLotMode;
+        clone.useWaterLevel = this.useWaterLevel;
+        clone.waterLevel = this.waterLevel;
+        clone.variableBuildingHeights = this.variableBuildingHeights;
+        clone.densityCenters = new List<CityDensityCenter>(this.densityCenters ?? new List<CityDensityCenter>());
+        clone.centerHeightMultiplier = this.centerHeightMultiplier;
+        clone.edgeHeightMultiplier = this.edgeHeightMultiplier;
+        clone.roadWidthHeightInfluence = this.roadWidthHeightInfluence;
+        clone.lotAreaHeightInfluence = this.lotAreaHeightInfluence;
+        clone.heightNoise = this.heightNoise;
+        clone.heightSelectionInfluence = this.heightSelectionInfluence;
         
         // Deep clone collections
         foreach (var node in nodes)
@@ -117,6 +189,11 @@ public class CityData : ScriptableObject
                 lotIDs = new List<int>(block.lotIDs),
                 lotGapOverride = block.lotGapOverride,
                 layoutProfileOverride = block.layoutProfileOverride,
+                seedOffset = block.seedOffset,
+                layoutLocked = block.layoutLocked,
+                buildableVertices = block.buildableVertices != null
+                    ? new List<Vector3>(block.buildableVertices)
+                    : new List<Vector3>(),
                 generatedLayoutAreas = CloneLayoutAreas(block.generatedLayoutAreas)
             };
             clone.blocks.Add(clonedBlock);
@@ -129,9 +206,20 @@ public class CityData : ScriptableObject
                 vertices = new List<Vector3>(lot.vertices),
                 buildingCenter = lot.buildingCenter,
                 buildingHeight = lot.buildingHeight,
+                sizeFactor = lot.sizeFactor,
+                targetHeight = lot.targetHeight,
+                groundSlopeDegrees = lot.groundSlopeDegrees,
+                parcelVertices = lot.parcelVertices != null
+                    ? new List<Vector3>(lot.parcelVertices)
+                    : new List<Vector3>(),
+                lotGap = lot.lotGap,
+                assignedPrefab = lot.assignedPrefab,
                 assignedPrefabIndex = lot.assignedPrefabIndex,
                 assignedSpawnRotation = lot.assignedSpawnRotation,
-                hasAssignedSpawnRotation = lot.hasAssignedSpawnRotation
+                hasAssignedSpawnRotation = lot.hasAssignedSpawnRotation,
+                modularKit = lot.modularKit,
+                modularFrontModules = lot.modularFrontModules,
+                modularDepthModules = lot.modularDepthModules
             };
             clone.lots.Add(clonedLot);
         }
@@ -166,6 +254,32 @@ public class CityData : ScriptableObject
     }
 
     /// <summary>
+    /// Sostituisce nodi e segmenti con una copia profonda di quelli di
+    /// <paramref name="source"/> (es. un'anteprima). Blocchi e lotti restano:
+    /// vanno riallineati con un nuovo rilevamento dei blocchi.
+    /// </summary>
+    public void CopyRoadNetworkFrom(CityData source)
+    {
+        if (source == null || source == this) return;
+        CityData copy = source.Clone();
+        try
+        {
+            nodes.Clear();
+            nodes.AddRange(copy.nodes);
+            segments.Clear();
+            segments.AddRange(copy.segments);
+            // I contatori vengono ricalcolati dagli ID presenti al prossimo uso.
+            idCountersInitialized = false;
+            nodeIndexById = null;
+            segmentIndexById = null;
+        }
+        finally
+        {
+            if (Application.isPlaying) Destroy(copy); else DestroyImmediate(copy);
+        }
+    }
+
+    /// <summary>
     /// Cancella tutti i dati della città
     /// </summary>
     public void Clear()
@@ -185,22 +299,54 @@ public class CityData : ScriptableObject
     
     public CityNode GetNode(int nodeID)
     {
-        return nodes.Find(n => n.id == nodeID);
+        return IndexedLookup(nodes, ref nodeIndexById, nodeID, n => n.id);
     }
 
     public CitySegment GetSegment(int segmentID)
     {
-        return segments.Find(s => s.id == segmentID);
+        return IndexedLookup(segments, ref segmentIndexById, segmentID, s => s.id);
     }
 
     public CityBlock GetBlock(int blockID)
     {
-        return blocks.Find(b => b.id == blockID);
+        return IndexedLookup(blocks, ref blockIndexById, blockID, b => b.id);
     }
 
     public CityLot GetLot(int lotID)
     {
-        return lots.Find(l => l.id == lotID);
+        return IndexedLookup(lots, ref lotIndexById, lotID, l => l.id);
+    }
+
+    /// <summary>
+    /// Lookup O(1) ammortizzato. L'indice memorizza solo posizioni: un risultato
+    /// viene restituito solo se l'elemento in quella posizione ha ancora l'id
+    /// richiesto, altrimenti l'indice viene ricostruito. Non può quindi mai
+    /// restituire un elemento rimosso dalla lista.
+    /// </summary>
+    private static T IndexedLookup<T>(List<T> list, ref Dictionary<int, int> index, int id, System.Func<T, int> getId)
+        where T : class
+    {
+        if (list == null) return null;
+
+        int position;
+        if (index != null && index.TryGetValue(id, out position) &&
+            position < list.Count && list[position] != null && getId(list[position]) == id)
+        {
+            return list[position];
+        }
+
+        if (index == null) index = new Dictionary<int, int>(list.Count);
+        else index.Clear();
+        T found = null;
+        for (int i = 0; i < list.Count; i++)
+        {
+            T item = list[i];
+            if (item == null) continue;
+            int itemId = getId(item);
+            if (!index.ContainsKey(itemId)) index[itemId] = i;
+            if (found == null && itemId == id) found = item;
+        }
+        return found;
     }
 
     public CityPalette GetPalette()

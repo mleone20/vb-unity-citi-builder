@@ -2,9 +2,42 @@ using UnityEngine;
 using UnityEngine.Serialization;
 using System.Collections.Generic;
 using BSCCityBuilder.Core;
+using BSCCityBuilder.Generation;
 
 namespace BSCCityBuilder.Config
 {
+/// <summary>
+/// Polo urbano secondario. Senza zona è un centro di quartiere (stazione,
+/// piazza): attorno ad esso le fasce si comportano come vicino al centro.
+/// Con una zona impone quella zona nel suo raggio (porto, polo industriale, campus).
+/// </summary>
+[System.Serializable]
+public class ZoningPole
+{
+    public string label = "Polo";
+    public Vector3 position;
+    [Min(1f)] public float radius = 400f;
+
+    [Tooltip("Vuota: centro di quartiere che densifica. Impostata: zona imposta attorno al polo.")]
+    public ZoneType zone;
+
+    [Tooltip("Solo centri di quartiere: fascia equivalente (in % del raggio città) al centro del polo. " +
+             "0 = come il centro città, 100 = nessun effetto.")]
+    [Range(0f, 100f)] public float peakPercent = 25f;
+
+    [Tooltip("Solo poli con zona: forza dell'imposizione. 1 = tutto il raggio, 0.5 = circa metà raggio.")]
+    [Range(0f, 1f)] public float strength = 0.8f;
+}
+
+/// <summary>Tracciato della rete stradale americana.</summary>
+public enum AmericanRoadLayout
+{
+    /// <summary>Griglia regolare: autostrade radiali, griglia principale e sotto-griglia locale.</summary>
+    Grid,
+    /// <summary>Rete che cresce dal centro seguendo densità e terreno (CityRoadGrowth).</summary>
+    Growth
+}
+
 /// <summary>
 /// Rappresenta una fascia percentuale dal centro al bordo della città.
 /// Gli anelli devono essere ordinati per maxRadiusPercent crescente.
@@ -44,18 +77,35 @@ public class AmericanCityConfig : CityConfig
     [Min(1f)]
     public float maxGenerationRadius = 1500f;
 
+    [Header("Tracciato stradale")]
+    [Tooltip("Grid: griglia regolare. Growth: la rete cresce dal centro lungo le autostrade, " +
+             "si dirama verso le zone dense e segue il terreno.")]
+    public AmericanRoadLayout roadLayout = AmericanRoadLayout.Grid;
+
+    [Tooltip("Solo Growth. Raggio, seme, rotazione, autostrade, spaziature (principale = distanza tra " +
+             "diramazioni, locale = lato dell'isolato), scale centro/bordo, continuità e snap vengono dai campi della griglia.")]
+    public CityRoadGrowthTuning growthTuning = new CityRoadGrowthTuning();
+
     [Header("Griglia Stradale")]
-    [Tooltip("Spaziatura griglia principale (Major Grid) in metri.")]
+    [Tooltip("Spaziatura griglia principale (Major Grid) in metri, lungo l'asse X locale.")]
     [Min(50f)]
     public float majorGridSpacing = 500f;
+
+    [Tooltip("Spaziatura della griglia principale lungo l'asse Z locale. 0 = uguale a X (celle quadrate).")]
+    [Min(0f)]
+    public float majorGridSpacingZ = 0f;
 
     [Tooltip("Rotazione globale della trama urbana. Evita che ogni città sia allineata agli assi mondo.")]
     [Range(-180f, 180f)]
     public float gridRotationDegrees = 0f;
 
-    [Tooltip("Spaziatura strade locali all'interno di ogni cella della griglia principale, in metri.")]
+    [Tooltip("Spaziatura strade locali all'interno di ogni cella della griglia principale, in metri, lungo l'asse X locale (distanza tra le strade parallele a Z).")]
     [Min(20f)]
     public float localStreetSpacing = 100f;
+
+    [Tooltip("Spaziatura delle strade locali lungo l'asse Z locale (distanza tra le strade parallele a X). 0 = uguale a X. Valori diversi danno isolati rettangolari, come a Manhattan.")]
+    [Min(0f)]
+    public float localStreetSpacingZ = 0f;
 
     [Tooltip("Raggio massimo entro cui vengono generate strade locali (sub-griglia). 0 = disabilita.")]
     [Min(0f)]
@@ -81,7 +131,7 @@ public class AmericanCityConfig : CityConfig
     public int randomSeed = 42;
 
     [Tooltip("Numero di autostrade radiali complete (ogni autostrada genera 2 bracci opposti dal centro).")]
-    [Range(1, 4)]
+    [Range(0, 4)]
     public int highwayCount = 2;
 
     [Tooltip("Distanza soglia (m) entro cui due nodi vengono uniti per evitare duplicati.")]
@@ -122,6 +172,9 @@ public class AmericanCityConfig : CityConfig
     [Tooltip("Profilo stradale per le strade locali all'interno delle celle.")]
     public RoadProfile localStreetProfile;
 
+    [Tooltip("Profilo delle strade locali parallele all'asse Z locale (le 'avenue'). Vuoto = localStreetProfile.")]
+    public RoadProfile localAvenueProfile;
+
     [Header("Zoning procedurale")]
     [Tooltip("Variazione deterministica delle fasce zonali, espressa in punti percentuali del raggio.")]
     [Range(0f, 20f)]
@@ -131,7 +184,99 @@ public class AmericanCityConfig : CityConfig
     [Range(0f, 20f)]
     public float arterialZoningPullPercent = 8f;
 
+    [Header("Zoning: poli e vicinato")]
+    [Tooltip("Centri di quartiere e poli con zona imposta (stazione, porto, polo industriale...).")]
+    public List<ZoningPole> zoningPoles = new List<ZoningPole>();
+
+    [Tooltip("Zona per gli isolati affacciati su strade principali o autostrade (es. commerciale). Vuota = disattivato.")]
+    public ZoneType arterialZone;
+
+    [Tooltip("Vicinanza minima all'arteria (0–1) per usare la zona di arteria.")]
+    [Range(0f, 1f)] public float arterialZoneMinInfluence = 0.75f;
+
+    [Tooltip("Distanza massima dal centro (in % del raggio) entro cui si applica la zona di arteria.")]
+    [Range(0f, 100f)] public float arterialZoneMaxRadiusPercent = 70f;
+
+    [Header("Zoning: parchi")]
+    [Tooltip("Zona di spazio aperto (ZoneType con Open Space Type Id, es. \"park\") per gli isolati-parco. Vuota = nessun parco.")]
+    public ZoneType parkZone;
+    [Tooltip("Quota di isolati trasformati in parco, sparsi nella città.")]
+    [Range(0f, 0.5f)] public float parkBlockShare = 0.05f;
+    [Tooltip("Area minima e massima (m²) di un isolato-parco. Massimo 0 = nessun limite.")]
+    [Min(0f)] public float parkMinBlockArea = 2000f;
+    [Min(0f)] public float parkMaxBlockArea = 0f;
+
+    [Tooltip("Passate di smussatura: un isolato prende la zona prevalente dei vicini. 0 = disattivata.")]
+    [Range(0, 5)] public int zoningSmoothingIterations = 1;
+
+    [Tooltip("Quota di perimetro condiviso che la zona dei vicini deve occupare per imporsi.")]
+    [Range(0.5f, 1f)] public float zoningSmoothingThreshold = 0.6f;
+
+    [Tooltip("Coppie di zone che non devono confinare e la zona sostitutiva.")]
+    public List<ZoneConflictRule> zoneConflictRules = new List<ZoneConflictRule>();
+
     // ========== HELPERS ==========
+
+    /// <summary>
+    /// Centri di densità della città: il centro e i centri di quartiere
+    /// (poli senza zona). Usati da zoning, altezze e rete a crescita.
+    /// </summary>
+    /// <summary>Lato della cella principale lungo X locale.</summary>
+    public float MajorSpacingX => Mathf.Max(50f, majorGridSpacing);
+    /// <summary>Lato della cella principale lungo Z locale.</summary>
+    public float MajorSpacingZ => majorGridSpacingZ > 0f ? Mathf.Max(50f, majorGridSpacingZ) : MajorSpacingX;
+    /// <summary>Distanza tra le strade locali parallele a Z.</summary>
+    public float LocalSpacingX => Mathf.Max(20f, localStreetSpacing);
+    /// <summary>Distanza tra le strade locali parallele a X.</summary>
+    public float LocalSpacingZ => localStreetSpacingZ > 0f ? Mathf.Max(20f, localStreetSpacingZ) : LocalSpacingX;
+
+    public List<CityDensityCenter> BuildDensityCenters()
+    {
+        var centers = new List<CityDensityCenter>
+        {
+            new CityDensityCenter
+            {
+                label = "Centro",
+                position = centerWorldPosition,
+                radius = Mathf.Max(1f, maxGenerationRadius),
+                peak01 = 0f
+            }
+        };
+        if (zoningPoles == null) return centers;
+        for (int p = 0; p < zoningPoles.Count; p++)
+        {
+            ZoningPole pole = zoningPoles[p];
+            if (pole == null || pole.zone != null) continue;
+            centers.Add(new CityDensityCenter
+            {
+                label = pole.label,
+                position = pole.position,
+                radius = Mathf.Max(1f, pole.radius),
+                peak01 = pole.peakPercent / 100f
+            });
+        }
+        return centers;
+    }
+
+    /// <summary>Parametri della rete a crescita ricavati da questa config.</summary>
+    public CityRoadGrowthSettings CreateGrowthSettings()
+    {
+        return new CityRoadGrowthSettings
+        {
+            center = centerWorldPosition,
+            radius = Mathf.Max(10f, maxGenerationRadius),
+            seed = randomSeed,
+            rotationDegrees = gridRotationDegrees,
+            highwayCount = Mathf.Clamp(highwayCount, 0, 4),
+            majorBranchInterval = Mathf.Max(50f, majorGridSpacing),
+            blockLength = Mathf.Max(20f, localStreetSpacing),
+            centerBlockScale = centerStreetSpacingScale,
+            edgeBlockScale = edgeStreetSpacingScale,
+            localContinuity = localStreetContinuity,
+            snapRadius = Mathf.Max(snapRadius, localStreetSpacing * 0.2f),
+            tuning = growthTuning ?? new CityRoadGrowthTuning()
+        };
+    }
 
     /// <summary>
     /// Restituisce il ZoneType del ring corrispondente alla distanza da P0.
@@ -245,6 +390,45 @@ public class AmericanCityConfig : CityConfig
             new ZoneRing { label = "Inner City",  maxRadiusPercent = 33.33f },
             new ZoneRing { label = "Residential", maxRadiusPercent = 66.67f },
             new ZoneRing { label = "Suburban",    maxRadiusPercent = 100f },
+        };
+    }
+
+    /// <summary>
+    /// Preset "Manhattan": griglia ortogonale con isolati rettangolari ~160×107 m
+    /// (avenue lungo Z ogni ~160 m, strade trasversali lungo X ogni ~107 m), nessun vicolo,
+    /// nessuna autostrada radiale, spaziatura uniforme dal centro al bordo.
+    /// I profili stradali vanno collegati a parte (vedi CityBuilderMenu.ApplyManhattanPreset).
+    /// </summary>
+    public void ResetToManhattanDefaults()
+    {
+        maxGenerationRadius       = 1200f;
+        mergeThreshold            = 3f;
+        majorGridSpacing          = 480f;
+        majorGridSpacingZ         = 535f;
+        gridRotationDegrees       = 0f;
+        localStreetSpacing        = 160f;
+        localStreetSpacingZ       = 107f;
+        localStreetMaxRadius      = 1200f;
+        blockSizeVariation        = 0.03f;
+        centerStreetSpacingScale  = 1f;
+        edgeStreetSpacingScale    = 1f;
+        localStreetContinuity     = 1f;
+        randomSeed                = 42;
+        highwayCount              = 0;
+        roadLayout                = AmericanRoadLayout.Grid;
+        alleyEnabled              = false;
+        alleyPositionFraction     = 0.5f;
+        alleyMaxRadius            = 0f;
+        snapRadius                = 8f;
+        zoningNoisePercent        = 5f;
+        arterialZoningPullPercent = 8f;
+        zoneRings = new List<ZoneRing>
+        {
+            new ZoneRing { label = "CBD (Downtown)",    maxRadiusPercent = 15f },
+            new ZoneRing { label = "Inner City",        maxRadiusPercent = 35f },
+            new ZoneRing { label = "Urban Residential", maxRadiusPercent = 60f },
+            new ZoneRing { label = "Suburbs",           maxRadiusPercent = 82f },
+            new ZoneRing { label = "Exurbs",            maxRadiusPercent = 100f },
         };
     }
 

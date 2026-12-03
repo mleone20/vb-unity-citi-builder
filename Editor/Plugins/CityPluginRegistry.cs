@@ -177,6 +177,14 @@ public static class CityPluginRegistry
         {
             if (list[i].isValid)
             {
+                if (!string.IsNullOrWhiteSpace(pluginId))
+                {
+                    string reason = desc.HasValue
+                        ? "non valido (" + desc.Value.validationMessage + ")"
+                        : "non trovato";
+                    Debug.LogWarning("[CityPluginRegistry] Plugin '" + pluginId + "' per " + category + " " +
+                                     reason + ": uso '" + list[i].id + "'.");
+                }
                 return CreateInstance<T>(list[i]);
             }
         }
