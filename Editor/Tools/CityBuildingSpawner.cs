@@ -16,7 +16,7 @@ namespace BSCCityBuilder.Editor.Tools
 /// </summary>
 public static class CityBuildingSpawner
 {
-    private const string SpawnRootName = "CitySpawnedBuildings";
+    public const string SpawnRootName = "CitySpawnedBuildings";
     private const float FitTolerance = 0.05f;
     private const float SpawnCollisionCellSize = 32f;
 
@@ -143,18 +143,18 @@ public static class CityBuildingSpawner
     /// </summary>
     public struct TerrainPlane
     {
-        public float baseHeight;        // Altezza normalizzata al centro del blocco
-        public float slopeX;            // Pendenza in direzione X (normalizzata)
-        public float slopeZ;            // Pendenza in direzione Z (normalizzata)
+        public float baseHeight;        // Quota mondo (m) al centro del blocco
+        public float slopeX;            // Pendenza in direzione X (m/m)
+        public float slopeZ;            // Pendenza in direzione Z (m/m)
         public Vector3 blockCenter;     // Centro XZ del blocco (world space)
 
+        /// <summary>Quota del piano nel punto, normalizzata sull'altezza del tile indicato.</summary>
         public float GetHeightAtXZ(float worldX, float worldZ, Vector3 terrainPosition, Vector3 terrainSize)
         {
             float dx = worldX - blockCenter.x;
             float dz = worldZ - blockCenter.z;
-            float heightDelta = slopeX * dx + slopeZ * dz;
-            float resultNormalized = Mathf.Clamp01(baseHeight + heightDelta);
-            return resultNormalized;
+            float worldHeight = baseHeight + slopeX * dx + slopeZ * dz;
+            return Mathf.Clamp01((worldHeight - terrainPosition.y) / Mathf.Max(0.0001f, terrainSize.y));
         }
 
         public override string ToString()
@@ -207,7 +207,7 @@ public static class CityBuildingSpawner
             if (block.zoning.IsOpenSpace) continue;
 
             List<GameObject> frontagePrefabs = CollectZonePrefabsWithMetadata(block.zoning);
-            if (frontagePrefabs.Count == 0 && block.zoning.modularKit == null)
+            if (frontagePrefabs.Count == 0 && !block.zoning.HasModularKits)
             {
                 report.blocksWithoutPrefabs++;
                 report.prefabMissingMetadata++;
@@ -243,7 +243,7 @@ public static class CityBuildingSpawner
                         continue;
                     }
                     RegisterSpawnFootprint(modularFootprint, occupiedBuildingFootprints);
-                    Undo.RegisterCreatedObjectUndo(building, "Spawn Modular Building");
+                    CityGeneratedUndo.RegisterCreated(building, "Spawn Modular Building");
                     report.spawnedBuildings++;
                     continue;
                 }
@@ -332,9 +332,10 @@ public static class CityBuildingSpawner
                 }
 
                 instance.name = prefab.name + "_B" + block.id + "_L" + lot.id;
-                Undo.RegisterCreatedObjectUndo(instance, "Spawn Building");
+                CityGeneratedUndo.RegisterCreated(instance, "Spawn Building");
                 instance.transform.SetParent(blockParent, true);
                 instance.transform.SetPositionAndRotation(spawnPosition, spawnRotation);
+                CityGeneratedUndo.RecordPrefabInstance(instance);
 
                 report.spawnedBuildings++;
             }
@@ -358,37 +359,74 @@ public static class CityBuildingSpawner
         return ClearRoot(rootObject.transform);
     }
 
+    /// <summary>
+    /// Tutti i Terrain caricati. Una città può stare a cavallo di più tile (Gaia e i terreni a griglia
+    /// ne creano diversi): ogni operazione sul terreno li tratta tutti, non solo Terrain.activeTerrain.
+    /// </summary>
+    public static Terrain[] GetCityTerrains()
+    {
+        var terrains = new List<Terrain>();
+        foreach (Terrain terrain in Terrain.activeTerrains)
+        {
+            if (terrain != null && terrain.terrainData != null) terrains.Add(terrain);
+        }
+        return terrains.ToArray();
+    }
+
+    /// <summary>Heightmap di un tile in modifica: letta tutta una volta, riscritta solo se cambiata.</summary>
+    private sealed class HeightmapEdit
+    {
+        public TerrainData data;
+        public float[,] heights;
+        public int resolution;
+        public Vector3 position;
+        public Vector3 size;
+        public int touched;
+
+        public static HeightmapEdit Begin(Terrain terrain, string undoName)
+        {
+            TerrainData data = terrain != null ? terrain.terrainData : null;
+            if (data == null) return null;
+            int resolution = data.heightmapResolution;
+            Vector3 size = data.size;
+            if (resolution < 2 || size.x <= 0f || size.y <= 0f || size.z <= 0f) return null;
+            Undo.RecordObject(data, undoName);
+            return new HeightmapEdit
+            {
+                data = data,
+                heights = data.GetHeights(0, 0, resolution, resolution),
+                resolution = resolution,
+                position = terrain.GetPosition(),
+                size = size
+            };
+        }
+
+        /// <summary>True se il cerchio (centro, raggio) tocca il tile in pianta.</summary>
+        public bool Overlaps(Vector3 center, float radius) =>
+            center.x + radius >= position.x && center.x - radius <= position.x + size.x &&
+            center.z + radius >= position.z && center.z - radius <= position.z + size.z;
+
+        public void Commit()
+        {
+            if (touched <= 0) return;
+            data.SetHeights(0, 0, heights);
+            EditorUtility.SetDirty(data);
+        }
+    }
+
     public static TerrainFlattenReport FlattenTerrainUnderLots(CityManager manager)
     {
         TerrainFlattenReport report = new TerrainFlattenReport();
-        if (manager == null)
-        {
-            return report;
-        }
-
-        CityData cityData = manager.GetCityData();
+        CityData cityData = manager != null ? manager.GetCityData() : null;
         if (cityData == null)
         {
             return report;
         }
 
-        Terrain terrain = Terrain.activeTerrain;
-        if (terrain == null)
+        Terrain[] terrains = GetCityTerrains();
+        if (terrains.Length == 0)
         {
             report.noTerrainFound = true;
-            return report;
-        }
-
-        TerrainData terrainData = terrain.terrainData;
-        if (terrainData == null)
-        {
-            report.noTerrainFound = true;
-            return report;
-        }
-
-        int resolution = terrainData.heightmapResolution;
-        if (resolution < 2)
-        {
             return report;
         }
 
@@ -400,60 +438,82 @@ public static class CityBuildingSpawner
         float lotFalloff = Mathf.Max(0.1f, cityData.lotTerrainFalloff);
         float lotBlendStrength = Mathf.Clamp01(cityData.lotTerrainBlendStrength);
 
-        Undo.RecordObject(terrainData, "Flatten Terrain Under Lots");
-        float[,] heights = terrainData.GetHeights(0, 0, resolution, resolution);
-        Vector3 terrainPosition = terrain.GetPosition();
-        Vector3 terrainSize = terrainData.size;
-        if (terrainSize.x <= 0f || terrainSize.y <= 0f || terrainSize.z <= 0f)
+        // I lotti seguono il piano del loro isolato (vedi CityBlockPlane.AlignLots): il terreno pure.
+        var blockPlanes = new Dictionary<int, CityBlockPlane>();
+        if (cityData.blocks != null)
         {
-            return report;
+            foreach (CityBlock block in cityData.blocks)
+            {
+                if (block != null) blockPlanes[block.id] = CityBlockPlane.ForBlock(block);
+            }
         }
 
-        for (int i = 0; i < cityData.lots.Count; i++)
+        int count = cityData.lots.Count;
+        var polygons = new List<Vector3>[count];
+        for (int i = 0; i < count; i++)
         {
-            CityLot lot = cityData.lots[i];
             report.processedLots++;
-
-            if (!TryGetLotPolygon(lot, out List<Vector3> polygon))
+            if (!TryGetLotPolygon(cityData.lots[i], out List<Vector3> polygon))
             {
                 report.invalidLots++;
                 continue;
             }
+            polygons[i] = polygon;
+        }
 
-            if (!TryGetHeightmapBounds(polygon, terrainPosition, terrainSize, resolution, lotFalloff, out int minX, out int maxX, out int minZ, out int maxZ))
+        var onTerrain = new bool[count];
+        var modified = new bool[count];
+        foreach (Terrain terrain in terrains)
+        {
+            HeightmapEdit edit = HeightmapEdit.Begin(terrain, "Flatten Terrain Under Lots");
+            if (edit == null)
             {
-                report.lotsOutsideTerrain++;
                 continue;
             }
 
-            float targetHeightNormalized = Mathf.Clamp01((lot.buildingCenter.y - terrainPosition.y) / terrainSize.y);
-            int touchedByLot = ApplySoftFlattenPolygon(
-                heights,
-                resolution,
-                terrainPosition,
-                terrainSize,
-                polygon,
-                minX,
-                maxX,
-                minZ,
-                maxZ,
-                targetHeightNormalized,
-                lotFalloff,
-                lotBlendStrength,
-                false
-            );
-
-            if (touchedByLot > 0)
+            for (int i = 0; i < count; i++)
             {
-                report.modifiedLots++;
-                report.touchedHeightSamples += touchedByLot;
+                List<Vector3> polygon = polygons[i];
+                if (polygon == null ||
+                    !TryGetHeightmapBounds(polygon, edit.position, edit.size, edit.resolution, lotFalloff, out int minX, out int maxX, out int minZ, out int maxZ))
+                {
+                    continue;
+                }
+
+                onTerrain[i] = true;
+                int touchedByLot = ApplySoftFlattenPolygon(
+                    edit.heights,
+                    edit.resolution,
+                    edit.position,
+                    edit.size,
+                    polygon,
+                    minX,
+                    maxX,
+                    minZ,
+                    maxZ,
+                    blockPlanes.TryGetValue(cityData.lots[i].blockID, out CityBlockPlane lotPlane)
+                        ? lotPlane.Offset(cityData.lots[i].buildingCenter.y - lotPlane.HeightAt(cityData.lots[i].buildingCenter))
+                        : CityBlockPlane.Flat(cityData.lots[i].buildingCenter.y),
+                    lotFalloff,
+                    lotBlendStrength,
+                    false
+                );
+
+                if (touchedByLot > 0)
+                {
+                    modified[i] = true;
+                    edit.touched += touchedByLot;
+                }
             }
+
+            report.touchedHeightSamples += edit.touched;
+            edit.Commit();
         }
 
-        if (report.touchedHeightSamples > 0)
+        for (int i = 0; i < count; i++)
         {
-            terrainData.SetHeights(0, 0, heights);
-            EditorUtility.SetDirty(terrainData);
+            if (polygons[i] != null && !onTerrain[i]) report.lotsOutsideTerrain++;
+            if (modified[i]) report.modifiedLots++;
         }
 
         return report;
@@ -461,35 +521,27 @@ public static class CityBuildingSpawner
 
     public static RoadFlattenReport FlattenTerrainUnderRoads(CityManager manager)
     {
-        RoadFlattenReport report = new RoadFlattenReport();
-        if (manager == null)
-        {
-            return report;
-        }
+        return FlattenTerrainUnderRoads(manager, true);
+    }
 
-        CityData cityData = manager.GetCityData();
+    /// <summary>
+    /// Porta il terreno alla quota delle strade lungo ogni tratto, con una sfumatura ai lati.
+    /// <paramref name="alignNodes"/>: dopo lo spianamento riallinea i nodi al terreno (uso manuale).
+    /// Durante "Costruisci città" resta spento: le strade sono la quota di riferimento.
+    /// </summary>
+    public static RoadFlattenReport FlattenTerrainUnderRoads(CityManager manager, bool alignNodes)
+    {
+        RoadFlattenReport report = new RoadFlattenReport();
+        CityData cityData = manager != null ? manager.GetCityData() : null;
         if (cityData == null)
         {
             return report;
         }
 
-        Terrain terrain = Terrain.activeTerrain;
-        if (terrain == null)
+        Terrain[] terrains = GetCityTerrains();
+        if (terrains.Length == 0)
         {
             report.noTerrainFound = true;
-            return report;
-        }
-
-        TerrainData terrainData = terrain.terrainData;
-        if (terrainData == null)
-        {
-            report.noTerrainFound = true;
-            return report;
-        }
-
-        int resolution = terrainData.heightmapResolution;
-        if (resolution < 2)
-        {
             return report;
         }
 
@@ -498,20 +550,14 @@ public static class CityBuildingSpawner
             return report;
         }
 
-        Undo.RecordObject(terrainData, "Flatten Terrain Under Roads");
-        float[,] heights = terrainData.GetHeights(0, 0, resolution, resolution);
-        Vector3 terrainPosition = terrain.GetPosition();
-        Vector3 terrainSize = terrainData.size;
-        if (terrainSize.x <= 0f || terrainSize.y <= 0f || terrainSize.z <= 0f)
-        {
-            return report;
-        }
-
         float roadFalloff = Mathf.Max(0.1f, cityData.roadTerrainFalloff);
         float widthMultiplier = Mathf.Max(0.5f, cityData.roadTerrainWidthMultiplier);
         float roadBlendStrength = Mathf.Clamp01(cityData.roadTerrainBlendStrength);
 
-        for (int i = 0; i < cityData.segments.Count; i++)
+        int count = cityData.segments.Count;
+        var stampCenters = new List<Vector3>[count];
+        var innerRadii = new float[count];
+        for (int i = 0; i < count; i++)
         {
             CitySegment segment = cityData.segments[i];
             if (segment == null)
@@ -523,9 +569,6 @@ public static class CityBuildingSpawner
             report.processedSegments++;
             float roadWidth = Mathf.Max(0.5f, CityRoadGeometry.GetRoadWidth(cityData, segment) * widthMultiplier);
             float innerRadius = roadWidth * 0.5f;
-            float outerRadius = innerRadius + roadFalloff;
-            int touchedBySegment = 0;
-
             List<Vector3> sampledPoints = CityRoadGeometry.SampleSegment(cityData, segment, Mathf.Max(12, CityRoadGeometry.DefaultCurveSamples * 2));
             if (sampledPoints == null || sampledPoints.Count < 2)
             {
@@ -533,24 +576,46 @@ public static class CityBuildingSpawner
                 continue;
             }
 
+            var centers = new List<Vector3>();
             float stampStep = Mathf.Max(0.5f, innerRadius * 0.7f);
             for (int j = 1; j < sampledPoints.Count; j++)
             {
                 Vector3 from = sampledPoints[j - 1];
                 Vector3 to = sampledPoints[j];
-                float distance = Vector3.Distance(from, to);
-                int stamps = Mathf.Max(1, Mathf.CeilToInt(distance / stampStep));
-
+                int stamps = Mathf.Max(1, Mathf.CeilToInt(Vector3.Distance(from, to) / stampStep));
                 for (int s = 0; s <= stamps; s++)
                 {
-                    float t = stamps > 0 ? s / (float)stamps : 0f;
-                    Vector3 stampCenter = Vector3.Lerp(from, to, t);
-                    float targetHeight = Mathf.Clamp01((stampCenter.y - terrainPosition.y) / terrainSize.y);
+                    centers.Add(Vector3.Lerp(from, to, s / (float)stamps));
+                }
+            }
+            stampCenters[i] = centers;
+            innerRadii[i] = innerRadius;
+        }
+
+        var modified = new bool[count];
+        foreach (Terrain terrain in terrains)
+        {
+            HeightmapEdit edit = HeightmapEdit.Begin(terrain, "Flatten Terrain Under Roads");
+            if (edit == null)
+            {
+                continue;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                if (stampCenters[i] == null) continue;
+                float innerRadius = innerRadii[i];
+                float outerRadius = innerRadius + roadFalloff;
+                int touchedBySegment = 0;
+                foreach (Vector3 stampCenter in stampCenters[i])
+                {
+                    if (!edit.Overlaps(stampCenter, outerRadius)) continue;
+                    float targetHeight = Mathf.Clamp01((stampCenter.y - edit.position.y) / edit.size.y);
                     touchedBySegment += ApplyRoadBrush(
-                        heights,
-                        resolution,
-                        terrainPosition,
-                        terrainSize,
+                        edit.heights,
+                        edit.resolution,
+                        edit.position,
+                        edit.size,
                         stampCenter,
                         innerRadius,
                         outerRadius,
@@ -558,21 +623,26 @@ public static class CityBuildingSpawner
                         roadBlendStrength
                     );
                 }
+
+                if (touchedBySegment > 0)
+                {
+                    modified[i] = true;
+                    edit.touched += touchedBySegment;
+                }
             }
 
-            if (touchedBySegment > 0)
-            {
-                report.modifiedSegments++;
-                report.touchedHeightSamples += touchedBySegment;
-            }
+            report.touchedHeightSamples += edit.touched;
+            edit.Commit();
         }
 
-        if (report.touchedHeightSamples > 0)
+        for (int i = 0; i < count; i++)
         {
-            terrainData.SetHeights(0, 0, heights);
-            EditorUtility.SetDirty(terrainData);
+            if (modified[i]) report.modifiedSegments++;
+        }
 
-            report.adjustedNodes = AlignAllNodesToTerrain(cityData, terrain);
+        if (report.touchedHeightSamples > 0 && alignNodes)
+        {
+            report.adjustedNodes = AlignAllNodesToTerrain(cityData, new UnityTerrainSampler(terrains));
             if (report.adjustedNodes > 0)
             {
                 EditorUtility.SetDirty(cityData);
@@ -585,26 +655,14 @@ public static class CityBuildingSpawner
     public static BlockFlattenReport FlattenTerrainUnderBlocks(CityManager manager)
     {
         BlockFlattenReport report = new BlockFlattenReport();
-        if (manager == null)
-        {
-            return report;
-        }
-
-        CityData cityData = manager.GetCityData();
+        CityData cityData = manager != null ? manager.GetCityData() : null;
         if (cityData == null)
         {
             return report;
         }
 
-        Terrain terrain = Terrain.activeTerrain;
-        if (terrain == null)
-        {
-            report.noTerrainFound = true;
-            return report;
-        }
-
-        TerrainData terrainData = terrain.terrainData;
-        if (terrainData == null)
+        Terrain[] terrains = GetCityTerrains();
+        if (terrains.Length == 0)
         {
             report.noTerrainFound = true;
             return report;
@@ -615,80 +673,523 @@ public static class CityBuildingSpawner
             return report;
         }
 
-        int resolution = terrainData.heightmapResolution;
-        if (resolution < 2)
-        {
-            return report;
-        }
-
         float blockFalloff = Mathf.Max(0.1f, cityData.roadTerrainFalloff);
         float blockBlendStrength = Mathf.Clamp01(cityData.roadTerrainBlendStrength);
 
-        Undo.RecordObject(terrainData, "Flatten Terrain Under Blocks");
-        float[,] heights = terrainData.GetHeights(0, 0, resolution, resolution);
-        Vector3 terrainPosition = terrain.GetPosition();
-        Vector3 terrainSize = terrainData.size;
-        if (terrainSize.x <= 0f || terrainSize.y <= 0f || terrainSize.z <= 0f)
-        {
-            return report;
-        }
-
-        for (int i = 0; i < cityData.blocks.Count; i++)
+        int count = cityData.blocks.Count;
+        // Piano inclinato dell'isolato, lo stesso di suolo, spazi aperti e lotti (CityBlockPlane).
+        var planes = new CityBlockPlane[count];
+        var valid = new bool[count];
+        for (int i = 0; i < count; i++)
         {
             CityBlock block = cityData.blocks[i];
             report.processedBlocks++;
-
             if (block == null || block.vertices == null || block.vertices.Count < 3)
             {
                 report.invalidBlocks++;
                 continue;
             }
 
-            List<Vector3> polygon = block.vertices;
-            if (!TryGetHeightmapBounds(polygon, terrainPosition, terrainSize, resolution, blockFalloff, out int minX, out int maxX, out int minZ, out int maxZ))
+            planes[i] = CityBlockPlane.ForBlock(block);
+            valid[i] = true;
+        }
+
+        var onTerrain = new bool[count];
+        var modified = new bool[count];
+        foreach (Terrain terrain in terrains)
+        {
+            HeightmapEdit edit = HeightmapEdit.Begin(terrain, "Flatten Terrain Under Blocks");
+            if (edit == null)
             {
-                report.blocksOutsideTerrain++;
                 continue;
             }
 
-            float avgY = 0f;
-            for (int v = 0; v < polygon.Count; v++)
+            for (int i = 0; i < count; i++)
             {
-                avgY += polygon[v].y;
+                if (!valid[i]) continue;
+                List<Vector3> polygon = cityData.blocks[i].vertices;
+                if (!TryGetHeightmapBounds(polygon, edit.position, edit.size, edit.resolution, blockFalloff, out int minX, out int maxX, out int minZ, out int maxZ))
+                {
+                    continue;
+                }
+
+                onTerrain[i] = true;
+                int touchedByBlock = ApplySoftFlattenPolygon(
+                    edit.heights,
+                    edit.resolution,
+                    edit.position,
+                    edit.size,
+                    polygon,
+                    minX,
+                    maxX,
+                    minZ,
+                    maxZ,
+                    planes[i],
+                    blockFalloff,
+                    blockBlendStrength,
+                    true
+                );
+
+                if (touchedByBlock > 0)
+                {
+                    modified[i] = true;
+                    edit.touched += touchedByBlock;
+                }
             }
 
-            avgY /= polygon.Count;
-            float targetHeightNormalized = Mathf.Clamp01((avgY - terrainPosition.y) / terrainSize.y);
-            int touchedByBlock = ApplySoftFlattenPolygon(
-                heights,
-                resolution,
-                terrainPosition,
-                terrainSize,
-                polygon,
-                minX,
-                maxX,
-                minZ,
-                maxZ,
-                targetHeightNormalized,
-                blockFalloff,
-                blockBlendStrength,
-                true
-            );
-
-            if (touchedByBlock > 0)
-            {
-                report.modifiedBlocks++;
-                report.touchedHeightSamples += touchedByBlock;
-            }
+            report.touchedHeightSamples += edit.touched;
+            edit.Commit();
         }
 
-        if (report.touchedHeightSamples > 0)
+        for (int i = 0; i < count; i++)
         {
-            terrainData.SetHeights(0, 0, heights);
-            EditorUtility.SetDirty(terrainData);
+            if (valid[i] && !onTerrain[i]) report.blocksOutsideTerrain++;
+            if (modified[i]) report.modifiedBlocks++;
         }
 
         return report;
+    }
+
+    public struct VegetationClearReport
+    {
+        public int removedTrees;
+        public int clearedDetailCells;
+        public int terrains;
+
+        public string ToMultilineString()
+        {
+            return "Alberi rimossi: " + removedTrees + "\n" +
+                   "Celle di dettaglio (erba, rocce) svuotate: " + clearedDetailCells + "\n" +
+                   "Terrain interessati: " + terrains;
+        }
+    }
+
+    /// <summary>
+    /// Toglie alberi e dettagli del terreno (erba, rocce: quelli di Gaia, GeNa o dipinti a mano) dentro
+    /// gli isolati e lungo le strade, marciapiedi compresi. Lavora su tutti i tile del terreno.
+    /// </summary>
+    public static VegetationClearReport ClearTerrainVegetationUnderCity(CityManager manager)
+    {
+        VegetationClearReport report = new VegetationClearReport();
+        CityData cityData = manager != null ? manager.GetCityData() : null;
+        if (cityData == null) return report;
+        Terrain[] terrains = GetCityTerrains();
+        if (terrains.Length == 0) return report;
+
+        var areas = new List<List<Vector3>>();
+        if (cityData.blocks != null)
+        {
+            foreach (CityBlock block in cityData.blocks)
+            {
+                if (block != null && block.vertices != null && block.vertices.Count >= 3) areas.Add(block.vertices);
+            }
+        }
+
+        var corridors = new List<(Vector3 a, Vector3 b, float radius)>();
+        if (cityData.segments != null)
+        {
+            const float corridorMargin = 1.5f;
+            foreach (CitySegment segment in cityData.segments)
+            {
+                if (segment == null) continue;
+                List<Vector3> points = CityRoadGeometry.SampleSegment(cityData, segment, Mathf.Max(12, CityRoadGeometry.DefaultCurveSamples * 2));
+                if (points == null || points.Count < 2) continue;
+                float radius = CityRoadGeometry.GetRoadWidth(cityData, segment) * 0.5f + corridorMargin;
+                for (int i = 1; i < points.Count; i++) corridors.Add((points[i - 1], points[i], radius));
+            }
+        }
+        if (areas.Count == 0 && corridors.Count == 0) return report;
+
+        // Indice a celle per non confrontare ogni albero con ogni isolato e ogni tratto.
+        const float cell = 64f;
+        var areaCells = new Dictionary<long, List<int>>();
+        for (int i = 0; i < areas.Count; i++)
+        {
+            Bounds2D(areas[i], 0f, out Vector2 min, out Vector2 max);
+            AddToCells(areaCells, min, max, cell, i);
+        }
+        var corridorCells = new Dictionary<long, List<int>>();
+        for (int i = 0; i < corridors.Count; i++)
+        {
+            var c = corridors[i];
+            Vector2 min = new Vector2(Mathf.Min(c.a.x, c.b.x) - c.radius, Mathf.Min(c.a.z, c.b.z) - c.radius);
+            Vector2 max = new Vector2(Mathf.Max(c.a.x, c.b.x) + c.radius, Mathf.Max(c.a.z, c.b.z) + c.radius);
+            AddToCells(corridorCells, min, max, cell, i);
+        }
+
+        bool IsCityGround(float x, float z)
+        {
+            long key = CellKey(Mathf.FloorToInt(x / cell), Mathf.FloorToInt(z / cell));
+            if (corridorCells.TryGetValue(key, out List<int> nearCorridors))
+            {
+                Vector2 p = new Vector2(x, z);
+                foreach (int index in nearCorridors)
+                {
+                    var c = corridors[index];
+                    Vector2 a = new Vector2(c.a.x, c.a.z);
+                    Vector2 ab = new Vector2(c.b.x, c.b.z) - a;
+                    float lengthSq = ab.sqrMagnitude;
+                    float t = lengthSq > 1e-6f ? Mathf.Clamp01(Vector2.Dot(p - a, ab) / lengthSq) : 0f;
+                    if (Vector2.Distance(p, a + ab * t) <= c.radius) return true;
+                }
+            }
+            if (areaCells.TryGetValue(key, out List<int> nearAreas))
+            {
+                foreach (int index in nearAreas)
+                {
+                    if (PointInPolygonXZ(x, z, areas[index])) return true;
+                }
+            }
+            return false;
+        }
+
+        foreach (Terrain terrain in terrains)
+        {
+            TerrainData data = terrain.terrainData;
+            Vector3 origin = terrain.GetPosition();
+            Vector3 size = data.size;
+            bool changed = false;
+
+            TreeInstance[] trees = data.treeInstances;
+            var kept = new List<TreeInstance>(trees.Length);
+            foreach (TreeInstance tree in trees)
+            {
+                float x = origin.x + tree.position.x * size.x;
+                float z = origin.z + tree.position.z * size.z;
+                if (IsCityGround(x, z)) report.removedTrees++;
+                else kept.Add(tree);
+            }
+            if (kept.Count != trees.Length)
+            {
+                Undo.RecordObject(data, "Clear City Vegetation");
+                data.SetTreeInstances(kept.ToArray(), true);
+                changed = true;
+            }
+
+            int layers = data.detailPrototypes != null ? data.detailPrototypes.Length : 0;
+            int detailResolution = data.detailResolution;
+            if (layers > 0 && detailResolution > 0)
+            {
+                var mask = new bool[detailResolution, detailResolution];
+                int masked = 0;
+                for (int z = 0; z < detailResolution; z++)
+                {
+                    float worldZ = origin.z + (z + 0.5f) / detailResolution * size.z;
+                    for (int x = 0; x < detailResolution; x++)
+                    {
+                        float worldX = origin.x + (x + 0.5f) / detailResolution * size.x;
+                        if (!IsCityGround(worldX, worldZ)) continue;
+                        mask[z, x] = true;
+                        masked++;
+                    }
+                }
+                if (masked > 0)
+                {
+                    if (!changed) Undo.RecordObject(data, "Clear City Vegetation");
+                    for (int layer = 0; layer < layers; layer++)
+                    {
+                        int[,] detail = data.GetDetailLayer(0, 0, detailResolution, detailResolution, layer);
+                        bool layerChanged = false;
+                        for (int z = 0; z < detailResolution; z++)
+                        for (int x = 0; x < detailResolution; x++)
+                        {
+                            if (!mask[z, x] || detail[z, x] == 0) continue;
+                            detail[z, x] = 0;
+                            report.clearedDetailCells++;
+                            layerChanged = true;
+                        }
+                        if (layerChanged) data.SetDetailLayer(0, 0, layer, detail);
+                    }
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                report.terrains++;
+                EditorUtility.SetDirty(data);
+                terrain.Flush();
+            }
+        }
+
+        return report;
+    }
+
+    private static long CellKey(int x, int z) => ((long)x << 32) ^ (uint)z;
+
+    private static void AddToCells(Dictionary<long, List<int>> cells, Vector2 min, Vector2 max, float cell, int index)
+    {
+        for (int x = Mathf.FloorToInt(min.x / cell); x <= Mathf.FloorToInt(max.x / cell); x++)
+        for (int z = Mathf.FloorToInt(min.y / cell); z <= Mathf.FloorToInt(max.y / cell); z++)
+        {
+            long key = CellKey(x, z);
+            if (!cells.TryGetValue(key, out List<int> list)) cells[key] = list = new List<int>();
+            list.Add(index);
+        }
+    }
+
+    private static void Bounds2D(List<Vector3> polygon, float padding, out Vector2 min, out Vector2 max)
+    {
+        min = new Vector2(float.MaxValue, float.MaxValue);
+        max = new Vector2(float.MinValue, float.MinValue);
+        foreach (Vector3 p in polygon)
+        {
+            min = Vector2.Min(min, new Vector2(p.x, p.z));
+            max = Vector2.Max(max, new Vector2(p.x, p.z));
+        }
+        min -= Vector2.one * padding;
+        max += Vector2.one * padding;
+    }
+
+    /// <summary>
+    /// Adatta il terreno alla città prima di posare gli edifici: isolati in piano alla quota del loro
+    /// suolo, lotti alla quota dei loro edifici, strade alla quota della carreggiata (per ultime, così
+    /// vincono sulle sfumature degli isolati), poi via alberi e dettagli da isolati e strade.
+    /// Le quote della città non cambiano: è il terreno a seguirle.
+    /// Le superfici generate dopo (suolo degli isolati) richiedono poi
+    /// <see cref="LowerTerrainUnderCitySurfaces"/>, che "Costruisci città" esegue alla fine.
+    /// </summary>
+    public static string ShapeTerrainForCity(CityManager manager, out bool noTerrain)
+    {
+        noTerrain = GetCityTerrains().Length == 0;
+        if (noTerrain) return "Terreno: nessun Terrain nella scena, saltato";
+        // Lotti (e quindi edifici) sul piano del loro isolato: lo stesso del suolo e dello spianamento.
+        CityData data = manager != null ? manager.GetCityData() : null;
+        int alignedLots = CityBlockPlane.AlignLots(data);
+        if (alignedLots > 0) EditorUtility.SetDirty(data);
+        BlockFlattenReport blocks = FlattenTerrainUnderBlocks(manager);
+        TerrainFlattenReport lots = FlattenTerrainUnderLots(manager);
+        RoadFlattenReport roads = FlattenTerrainUnderRoads(manager, false);
+        VegetationClearReport vegetation = ClearTerrainVegetationUnderCity(manager);
+        return "Terreno: spianato sotto " + blocks.modifiedBlocks + " isolati, " + lots.modifiedLots + " lotti e " +
+               roads.modifiedSegments + " tratti di strada; rimossi " + vegetation.removedTrees + " alberi" +
+               (vegetation.clearedDetailCells > 0 ? " e " + vegetation.clearedDetailCells + " celle di erba/dettagli" : "");
+    }
+
+    /// <summary>Distanza minima (m) tra il terreno e le superfici calpestabili generate sopra di esso.</summary>
+    public const float SurfaceTerrainClearance = 0.15f;
+
+    /// <summary>
+    /// Distanza (m) tra il terreno e le superfici lontano dai loro bordi. Da lontano Unity disegna il terreno
+    /// semplificato (LOD) e i suoi triangoli possono salire di parecchio sopra la heightmap: con soli
+    /// <see cref="SurfaceTerrainClearance"/> bucherebbero il suolo. Sotto la superficie il terreno non si vede.
+    /// </summary>
+    public const float InteriorTerrainClearance = 1f;
+
+    /// <summary>Campioni dal bordo della superficie entro cui si passa da 0,15 m alla distanza interna.</summary>
+    private const int InteriorClearanceRamp = 4;
+
+    /// <summary>
+    /// Abbassa il terreno dove spunterebbe attraverso le superfici già generate: carreggiate (bombate, quindi
+    /// più basse ai bordi che sull'asse), incroci, marciapiedi, cordoli e suolo degli isolati. Per ogni campione
+    /// della heightmap sotto (o a un passo da) una faccia orizzontale, il terreno scende a
+    /// <see cref="SurfaceTerrainClearance"/> sotto la faccia; lontano dai bordi delle superfici scende fino a
+    /// <see cref="InteriorTerrainClearance"/>, contro il terreno semplificato visto da lontano. Non viene mai alzato.
+    /// Restituisce il numero di abbassamenti applicati (un campione può contare più volte).
+    /// </summary>
+    public static int LowerTerrainUnderCitySurfaces(CityManager manager)
+    {
+        if (manager == null) return 0;
+        Terrain[] terrains = GetCityTerrains();
+        if (terrains.Length == 0) return 0;
+
+        var filters = new List<MeshFilter>();
+        foreach (RoadMeshGeneratedOutput output in manager.GetComponentsInChildren<RoadMeshGeneratedOutput>(true))
+        {
+            if (output.transform.parent == manager.transform) filters.AddRange(output.GetComponentsInChildren<MeshFilter>(true));
+        }
+        Transform blockGround = manager.transform.Find(BSCCityBuilder.Editor.Roads.BlockGroundBuilder.RootName);
+        if (blockGround != null) filters.AddRange(blockGround.GetComponentsInChildren<MeshFilter>(true));
+        // Suolo e vialetti degli spazi aperti: stanno sul piano dell'isolato come lotti ed edifici, quindi
+        // abbassare il terreno sotto di essi non lascia edifici sospesi. Gli oggetti (panchine, siepi) no.
+        Transform openSpace = manager.transform.Find(BSCCityBuilder.Editor.Roads.OpenSpaceHost.OutputRootName);
+        Transform openSpaceGround = openSpace != null ? openSpace.Find("Suolo") : null;
+        if (openSpaceGround != null) filters.AddRange(openSpaceGround.GetComponentsInChildren<MeshFilter>(true));
+
+        // Triangoli orizzontali in coordinate mondo: le pareti (cordoli, bordi) non sostengono nulla.
+        var triangles = new List<Vector3>();
+        foreach (MeshFilter filter in filters)
+        {
+            Mesh mesh = filter != null ? filter.sharedMesh : null;
+            Renderer renderer = filter != null ? filter.GetComponent<Renderer>() : null;
+            if (mesh == null || renderer == null || !renderer.enabled) continue;
+            Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+            Vector3[] vertices = mesh.vertices;
+            int[] indices = mesh.triangles;
+            for (int i = 0; i + 2 < indices.Length; i += 3)
+            {
+                Vector3 a = toWorld.MultiplyPoint3x4(vertices[indices[i]]);
+                Vector3 b = toWorld.MultiplyPoint3x4(vertices[indices[i + 1]]);
+                Vector3 c = toWorld.MultiplyPoint3x4(vertices[indices[i + 2]]);
+                Vector3 normal = Vector3.Cross(b - a, c - a);
+                float magnitude = normal.magnitude;
+                // Solo facce rivolte verso l'alto: i fondi di cordoli e marciapiedi non sostengono nulla.
+                if (magnitude < 1e-6f || normal.y / magnitude < 0.7f) continue;
+                triangles.Add(a);
+                triangles.Add(b);
+                triangles.Add(c);
+            }
+        }
+        if (triangles.Count == 0) return 0;
+
+        int lowered = 0;
+        foreach (Terrain terrain in terrains)
+        {
+            HeightmapEdit edit = HeightmapEdit.Begin(terrain, "Lower Terrain Under City Surfaces");
+            if (edit == null) continue;
+            int last = edit.resolution - 1;
+            float stepX = edit.size.x / last;
+            float stepZ = edit.size.z / last;
+            float reach = Mathf.Max(stepX, stepZ);
+            // Quota della superficie sopra i campioni coperti (dentro un triangolo); NaN = scoperto.
+            var surface = new float[edit.resolution, edit.resolution];
+            for (int z = 0; z <= last; z++)
+            for (int x = 0; x <= last; x++)
+                surface[z, x] = float.NaN;
+            int coverMinX = int.MaxValue, coverMaxX = -1, coverMinZ = int.MaxValue, coverMaxZ = -1;
+
+            for (int t = 0; t < triangles.Count; t += 3)
+            {
+                Vector3 a = triangles[t], b = triangles[t + 1], c = triangles[t + 2];
+                float minX = Mathf.Min(a.x, Mathf.Min(b.x, c.x)) - reach;
+                float maxX = Mathf.Max(a.x, Mathf.Max(b.x, c.x)) + reach;
+                float minZ = Mathf.Min(a.z, Mathf.Min(b.z, c.z)) - reach;
+                float maxZ = Mathf.Max(a.z, Mathf.Max(b.z, c.z)) + reach;
+                int x0 = Mathf.Max(0, Mathf.CeilToInt((minX - edit.position.x) / stepX));
+                int x1 = Mathf.Min(last, Mathf.FloorToInt((maxX - edit.position.x) / stepX));
+                int z0 = Mathf.Max(0, Mathf.CeilToInt((minZ - edit.position.z) / stepZ));
+                int z1 = Mathf.Min(last, Mathf.FloorToInt((maxZ - edit.position.z) / stepZ));
+                if (x0 > x1 || z0 > z1) continue;
+
+                for (int z = z0; z <= z1; z++)
+                {
+                    float worldZ = edit.position.z + z * stepZ;
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        float worldX = edit.position.x + x * stepX;
+                        float distance = ClosestPointOnTriangleXZ(worldX, worldZ, a, b, c, out float surfaceY);
+                        if (distance > reach) continue;
+                        if (distance <= 1e-3f)
+                        {
+                            float previousSurface = surface[z, x];
+                            if (float.IsNaN(previousSurface) || surfaceY < previousSurface) surface[z, x] = surfaceY;
+                            coverMinX = Mathf.Min(coverMinX, x);
+                            coverMaxX = Mathf.Max(coverMaxX, x);
+                            coverMinZ = Mathf.Min(coverMinZ, z);
+                            coverMaxZ = Mathf.Max(coverMaxZ, z);
+                        }
+                        edit.touched += LowerSample(edit, x, z, surfaceY - SurfaceTerrainClearance);
+                    }
+                }
+            }
+
+            // Lontano dai bordi delle superfici il terreno scende di più (vedi InteriorTerrainClearance).
+            if (coverMaxX >= 0)
+            {
+                int[,] depth = CoveredDepth(surface, coverMinX, coverMaxX, coverMinZ, coverMaxZ);
+                for (int z = coverMinZ; z <= coverMaxZ; z++)
+                for (int x = coverMinX; x <= coverMaxX; x++)
+                {
+                    int k = depth[z - coverMinZ, x - coverMinX];
+                    if (k <= 1) continue;
+                    float blend = Mathf.Clamp01((k - 1f) / (InteriorClearanceRamp - 1f));
+                    float clearance = Mathf.Lerp(SurfaceTerrainClearance, InteriorTerrainClearance, blend);
+                    edit.touched += LowerSample(edit, x, z, surface[z, x] - clearance);
+                }
+            }
+
+            lowered += edit.touched;
+            edit.Commit();
+        }
+        return lowered;
+    }
+
+    /// <summary>Porta il campione alla quota mondo indicata, se è più alto. Restituisce 1 se l'ha abbassato.</summary>
+    private static int LowerSample(HeightmapEdit edit, int x, int z, float worldY)
+    {
+        float target = (worldY - edit.position.y) / edit.size.y;
+        if (edit.heights[z, x] <= target) return 0;
+        edit.heights[z, x] = Mathf.Clamp01(target);
+        return 1;
+    }
+
+    /// <summary>
+    /// Per ogni campione coperto nel riquadro, distanza (in campioni, a scacchiera) dal più vicino campione
+    /// scoperto, fino a <see cref="InteriorClearanceRamp"/>: 1 = bordo della superficie. 0 = scoperto.
+    /// </summary>
+    private static int[,] CoveredDepth(float[,] surface, int minX, int maxX, int minZ, int maxZ)
+    {
+        int width = maxX - minX + 1, height = maxZ - minZ + 1;
+        var depth = new int[height, width];
+        for (int z = 0; z < height; z++)
+        for (int x = 0; x < width; x++)
+            depth[z, x] = float.IsNaN(surface[z + minZ, x + minX]) ? 0 : InteriorClearanceRamp;
+        // Fuori dal riquadro è tutto scoperto: i campioni sul suo bordo valgono al massimo 1.
+        for (int pass = 0; pass < 2; pass++)
+        {
+            bool forward = pass == 0;
+            for (int i = 0; i < height; i++)
+            {
+                int z = forward ? i : height - 1 - i;
+                for (int j = 0; j < width; j++)
+                {
+                    int x = forward ? j : width - 1 - j;
+                    if (depth[z, x] == 0) continue;
+                    int best = depth[z, x];
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        if (dz == 0 && dx == 0) continue;
+                        int nz = z + dz, nx = x + dx;
+                        int neighbour = nz < 0 || nz >= height || nx < 0 || nx >= width ? 0 : depth[nz, nx];
+                        if (neighbour + 1 < best) best = neighbour + 1;
+                    }
+                    depth[z, x] = best;
+                }
+            }
+        }
+        return depth;
+    }
+
+    /// <summary>
+    /// Distanza in pianta tra il punto (x, z) e il triangolo abc, e quota del triangolo nel suo punto
+    /// più vicino (dentro il triangolo: la quota sopra il punto).
+    /// </summary>
+    private static float ClosestPointOnTriangleXZ(float x, float z, Vector3 a, Vector3 b, Vector3 c, out float height)
+    {
+        Vector2 p = new Vector2(x, z);
+        Vector2 pa = new Vector2(a.x, a.z), pb = new Vector2(b.x, b.z), pc = new Vector2(c.x, c.z);
+        Vector2 v0 = pb - pa, v1 = pc - pa, v2 = p - pa;
+        float denominator = v0.x * v1.y - v1.x * v0.y;
+        if (Mathf.Abs(denominator) > 1e-8f)
+        {
+            float u = (v2.x * v1.y - v1.x * v2.y) / denominator;
+            float v = (v0.x * v2.y - v2.x * v0.y) / denominator;
+            if (u >= 0f && v >= 0f && u + v <= 1f)
+            {
+                height = a.y + u * (b.y - a.y) + v * (c.y - a.y);
+                return 0f;
+            }
+        }
+
+        float best = float.MaxValue;
+        height = a.y;
+        ClosestOnEdge(p, a, b, ref best, ref height);
+        ClosestOnEdge(p, b, c, ref best, ref height);
+        ClosestOnEdge(p, c, a, ref best, ref height);
+        return best;
+    }
+
+    private static void ClosestOnEdge(Vector2 p, Vector3 a, Vector3 b, ref float best, ref float height)
+    {
+        Vector2 pa = new Vector2(a.x, a.z);
+        Vector2 ab = new Vector2(b.x, b.z) - pa;
+        float lengthSq = ab.sqrMagnitude;
+        float t = lengthSq > 1e-8f ? Mathf.Clamp01(Vector2.Dot(p - pa, ab) / lengthSq) : 0f;
+        float distance = Vector2.Distance(p, pa + ab * t);
+        if (distance >= best) return;
+        best = distance;
+        height = Mathf.Lerp(a.y, b.y, t);
     }
 
     private static int ClearRoot(Transform root)
@@ -699,7 +1200,7 @@ public static class CityBuildingSpawner
         }
 
         int removedCount = CountHierarchyObjects(root);
-        Undo.DestroyObjectImmediate(root.gameObject);
+        CityGeneratedUndo.Destroy(root.gameObject);
         return removedCount;
     }
 
@@ -731,7 +1232,7 @@ public static class CityBuildingSpawner
         }
 
         rootObject = new GameObject(SpawnRootName);
-        Undo.RegisterCreatedObjectUndo(rootObject, "Create Building Spawn Root");
+        CityGeneratedUndo.RegisterCreated(rootObject, "Create Building Spawn Root");
         return rootObject.transform;
     }
 
@@ -745,7 +1246,7 @@ public static class CityBuildingSpawner
         }
 
         GameObject blockObject = new GameObject(blockName);
-        Undo.RegisterCreatedObjectUndo(blockObject, "Create Block Spawn Parent");
+        CityGeneratedUndo.RegisterCreated(blockObject, "Create Block Spawn Parent");
         blockObject.transform.SetParent(root, false);
         return blockObject.transform;
     }
@@ -1160,7 +1661,7 @@ public static class CityBuildingSpawner
         int maxX,
         int minZ,
         int maxZ,
-        float targetHeightNormalized,
+        CityBlockPlane target,
         float falloffWorld,
         float blendStrength,
         bool forceInteriorFlat)
@@ -1213,6 +1714,7 @@ public static class CityBuildingSpawner
                     effectiveBlend = Mathf.Clamp01(blend * blendStrength);
                 }
 
+                float targetHeightNormalized = Mathf.Clamp01((target.HeightAt(worldX, worldZ) - terrainPosition.y) / terrainSize.y);
                 float blendedTarget = Mathf.Lerp(previous, targetHeightNormalized, effectiveBlend);
                 if (Mathf.Abs(previous - blendedTarget) <= epsilon)
                 {
@@ -1325,27 +1827,26 @@ public static class CityBuildingSpawner
         return minDistance;
     }
 
-    private static int AlignAllNodesToTerrain(CityData cityData, Terrain terrain)
+    private static int AlignAllNodesToTerrain(CityData cityData, ICityTerrainSampler sampler)
     {
-        if (cityData == null || terrain == null || cityData.nodes == null)
+        if (cityData == null || sampler == null || cityData.nodes == null)
         {
             return 0;
         }
 
         int adjusted = 0;
         float yOffset = cityData.nodeTerrainYOffset;
-        Vector3 terrainPosition = terrain.GetPosition();
         const float epsilon = 0.0001f;
 
         for (int i = 0; i < cityData.nodes.Count; i++)
         {
             CityNode node = cityData.nodes[i];
-            if (node == null)
+            if (node == null || !sampler.TryGetHeight(node.position.x, node.position.z, out float terrainHeight))
             {
                 continue;
             }
 
-            float sampledHeight = terrain.SampleHeight(node.position) + terrainPosition.y + yOffset;
+            float sampledHeight = terrainHeight + yOffset;
             if (Mathf.Abs(sampledHeight - node.position.y) <= epsilon)
             {
                 continue;
@@ -1383,14 +1884,15 @@ public static class CityBuildingSpawner
 
     /// <summary>
     /// Calcola un piano inclinato per il blocco basato sulle altezze del terreno nei 4 corner.
+    /// Il piano è in metri (quote mondo), così vale uguale su tutti i tile del terreno.
     /// </summary>
     private static bool TryCalculateBlockTerrainPlane(
-        CityBlock block, Terrain terrain, Vector3 terrainPosition, Vector3 terrainSize,
+        CityBlock block, ICityTerrainSampler sampler,
         out TerrainPlane plane)
     {
         plane = new TerrainPlane();
-        
-        if (block == null || block.vertices == null || block.vertices.Count < 3 || terrain == null)
+
+        if (block == null || block.vertices == null || block.vertices.Count < 3 || sampler == null)
         {
             return false;
         }
@@ -1408,27 +1910,6 @@ public static class CityBuildingSpawner
         }
         blockCenter /= block.vertices.Count;
 
-        Vector3[] corners = new Vector3[4]
-        {
-            new Vector3(minPoint.x, 0, minPoint.z),
-            new Vector3(maxPoint.x, 0, minPoint.z),
-            new Vector3(maxPoint.x, 0, maxPoint.z),
-            new Vector3(minPoint.x, 0, maxPoint.z)
-        };
-
-        float[] cornerHeights = new float[4];
-        for (int i = 0; i < 4; i++)
-        {
-            cornerHeights[i] = terrain.SampleHeight(corners[i]) + terrainPosition.y;
-        }
-
-        Vector3 corner00 = new Vector3(minPoint.x, cornerHeights[0], minPoint.z);
-        Vector3 corner10 = new Vector3(maxPoint.x, cornerHeights[1], minPoint.z);
-        Vector3 corner01 = new Vector3(minPoint.x, cornerHeights[3], maxPoint.z);
-
-        Vector3 edgeX = corner10 - corner00;
-        Vector3 edgeZ = corner01 - corner00;
-
         float rangeX = maxPoint.x - minPoint.x;
         float rangeZ = maxPoint.z - minPoint.z;
         if (rangeX < 0.01f || rangeZ < 0.01f)
@@ -1436,16 +1917,18 @@ public static class CityBuildingSpawner
             return false;
         }
 
-        float slopeX = rangeX > 0.01f ? edgeX.y / rangeX : 0f;
-        float slopeZ = rangeZ > 0.01f ? edgeZ.y / rangeZ : 0f;
+        if (!sampler.TryGetHeight(minPoint.x, minPoint.z, out float height00) ||
+            !sampler.TryGetHeight(maxPoint.x, minPoint.z, out float height10) ||
+            !sampler.TryGetHeight(minPoint.x, maxPoint.z, out float height01) ||
+            !sampler.TryGetHeight(blockCenter.x, blockCenter.z, out float centerHeightWorld))
+        {
+            return false;
+        }
 
-        float centerHeightWorld = terrain.SampleHeight(blockCenter) + terrainPosition.y;
-        float centerHeightNormalized = Mathf.Clamp01((centerHeightWorld - terrainPosition.y) / terrainSize.y);
-
-        plane.baseHeight = centerHeightNormalized;
-        plane.slopeX = slopeX / terrainSize.y;
-        plane.slopeZ = slopeZ / terrainSize.y;
-        plane.blockCenter = new Vector3(blockCenter.x, blockCenter.y, blockCenter.z);
+        plane.baseHeight = centerHeightWorld;
+        plane.slopeX = (height10 - height00) / rangeX;
+        plane.slopeZ = (height01 - height00) / rangeZ;
+        plane.blockCenter = blockCenter;
 
         return true;
     }
@@ -1533,26 +2016,14 @@ public static class CityBuildingSpawner
     public static BlockFlattenReport FlattenTerrainUnderBlocksConsolidated(CityManager manager)
     {
         BlockFlattenReport report = new BlockFlattenReport();
-        if (manager == null)
-        {
-            return report;
-        }
-
-        CityData cityData = manager.GetCityData();
+        CityData cityData = manager != null ? manager.GetCityData() : null;
         if (cityData == null)
         {
             return report;
         }
 
-        Terrain terrain = Terrain.activeTerrain;
-        if (terrain == null)
-        {
-            report.noTerrainFound = true;
-            return report;
-        }
-
-        TerrainData terrainData = terrain.terrainData;
-        if (terrainData == null)
+        Terrain[] terrains = GetCityTerrains();
+        if (terrains.Length == 0)
         {
             report.noTerrainFound = true;
             return report;
@@ -1563,137 +2034,116 @@ public static class CityBuildingSpawner
             return report;
         }
 
-        int resolution = terrainData.heightmapResolution;
-        if (resolution < 2)
-        {
-            return report;
-        }
-
         float blockFalloff = Mathf.Max(0.1f, cityData.roadTerrainFalloff);
         float blockBlendStrength = Mathf.Clamp01(cityData.roadTerrainBlendStrength);
         float lotBlendStrength = Mathf.Clamp01(cityData.lotTerrainBlendStrength) * 0.3f;
+        float lotFalloff = Mathf.Max(0.1f, cityData.lotTerrainFalloff) * 0.5f;
 
-        Undo.RecordObject(terrainData, "Flatten Terrain Under Blocks (Consolidated)");
-        float[,] heights = terrainData.GetHeights(0, 0, resolution, resolution);
-        Vector3 terrainPosition = terrain.GetPosition();
-        Vector3 terrainSize = terrainData.size;
-        if (terrainSize.x <= 0f || terrainSize.y <= 0f || terrainSize.z <= 0f)
-        {
-            return report;
-        }
-
-        // Fase 1: Applica plane-based flatten ai blocchi
-        for (int i = 0; i < cityData.blocks.Count; i++)
+        // I piani si calcolano tutti prima di modificare un qualsiasi tile: un isolato a cavallo di
+        // due tile deve usare lo stesso piano su entrambi, o il terreno si spacca sul confine.
+        var sampler = new UnityTerrainSampler(terrains);
+        int count = cityData.blocks.Count;
+        var planes = new TerrainPlane?[count];
+        var planeById = new Dictionary<int, TerrainPlane>();
+        for (int i = 0; i < count; i++)
         {
             CityBlock block = cityData.blocks[i];
             report.processedBlocks++;
-
-            if (block == null || block.vertices == null || block.vertices.Count < 3)
+            if (block == null || block.vertices == null || block.vertices.Count < 3 ||
+                !TryCalculateBlockTerrainPlane(block, sampler, out TerrainPlane plane))
             {
                 report.invalidBlocks++;
                 continue;
             }
-
-            List<Vector3> polygon = block.vertices;
-            if (!TryGetHeightmapBounds(polygon, terrainPosition, terrainSize, resolution, blockFalloff, out int minX, out int maxX, out int minZ, out int maxZ))
-            {
-                report.blocksOutsideTerrain++;
-                continue;
-            }
-
-            if (!TryCalculateBlockTerrainPlane(block, terrain, terrainPosition, terrainSize, out TerrainPlane plane))
-            {
-                report.invalidBlocks++;
-                continue;
-            }
-
-            int touchedByBlock = ApplySoftFlattenPolygonWithPlane(
-                heights,
-                resolution,
-                terrainPosition,
-                terrainSize,
-                polygon,
-                minX,
-                maxX,
-                minZ,
-                maxZ,
-                plane,
-                blockFalloff,
-                blockBlendStrength
-            );
-
-            if (touchedByBlock > 0)
-            {
-                report.modifiedBlocks++;
-                report.touchedHeightSamples += touchedByBlock;
-            }
+            planes[i] = plane;
+            planeById[block.id] = plane;
         }
 
-        // Fase 2: Ultra-dolce flatten ai lotti (seguono il piano dei loro blocchi)
-        if (cityData.lots != null && cityData.lots.Count > 0)
+        var onTerrain = new bool[count];
+        var modified = new bool[count];
+        foreach (Terrain terrain in terrains)
         {
-            float lotFalloff = Mathf.Max(0.1f, cityData.lotTerrainFalloff) * 0.5f;
-            
-            for (int i = 0; i < cityData.lots.Count; i++)
+            HeightmapEdit edit = HeightmapEdit.Begin(terrain, "Flatten Terrain Under Blocks (Consolidated)");
+            if (edit == null)
             {
-                CityLot lot = cityData.lots[i];
-                if (lot == null || lot.vertices == null || lot.vertices.Count < 3)
+                continue;
+            }
+
+            // Fase 1: Applica plane-based flatten ai blocchi
+            for (int i = 0; i < count; i++)
+            {
+                if (!planes[i].HasValue) continue;
+                List<Vector3> polygon = cityData.blocks[i].vertices;
+                if (!TryGetHeightmapBounds(polygon, edit.position, edit.size, edit.resolution, blockFalloff, out int minX, out int maxX, out int minZ, out int maxZ))
                 {
                     continue;
                 }
 
-                CityBlock blockOfLot = null;
-                for (int b = 0; b < cityData.blocks.Count; b++)
-                {
-                    if (cityData.blocks[b].id == lot.blockID)
-                    {
-                        blockOfLot = cityData.blocks[b];
-                        break;
-                    }
-                }
-
-                if (blockOfLot == null)
-                {
-                    continue;
-                }
-
-                if (!TryCalculateBlockTerrainPlane(blockOfLot, terrain, terrainPosition, terrainSize, out TerrainPlane planeLot))
-                {
-                    continue;
-                }
-
-                List<Vector3> lotPolygon = lot.vertices;
-                if (!TryGetHeightmapBounds(lotPolygon, terrainPosition, terrainSize, resolution, lotFalloff, out int lotMinX, out int lotMaxX, out int lotMinZ, out int lotMaxZ))
-                {
-                    continue;
-                }
-
-                int touchedByLot = ApplySoftFlattenPolygonWithPlane(
-                    heights,
-                    resolution,
-                    terrainPosition,
-                    terrainSize,
-                    lotPolygon,
-                    lotMinX,
-                    lotMaxX,
-                    lotMinZ,
-                    lotMaxZ,
-                    planeLot,
-                    lotFalloff,
-                    lotBlendStrength
+                onTerrain[i] = true;
+                int touchedByBlock = ApplySoftFlattenPolygonWithPlane(
+                    edit.heights,
+                    edit.resolution,
+                    edit.position,
+                    edit.size,
+                    polygon,
+                    minX,
+                    maxX,
+                    minZ,
+                    maxZ,
+                    planes[i].Value,
+                    blockFalloff,
+                    blockBlendStrength
                 );
 
-                if (touchedByLot > 0)
+                if (touchedByBlock > 0)
                 {
-                    report.touchedHeightSamples += touchedByLot;
+                    modified[i] = true;
+                    edit.touched += touchedByBlock;
                 }
             }
+
+            // Fase 2: Ultra-dolce flatten ai lotti (seguono il piano dei loro blocchi)
+            if (cityData.lots != null)
+            {
+                foreach (CityLot lot in cityData.lots)
+                {
+                    if (lot == null || lot.vertices == null || lot.vertices.Count < 3 ||
+                        !planeById.TryGetValue(lot.blockID, out TerrainPlane planeLot))
+                    {
+                        continue;
+                    }
+
+                    List<Vector3> lotPolygon = lot.vertices;
+                    if (!TryGetHeightmapBounds(lotPolygon, edit.position, edit.size, edit.resolution, lotFalloff, out int lotMinX, out int lotMaxX, out int lotMinZ, out int lotMaxZ))
+                    {
+                        continue;
+                    }
+
+                    edit.touched += ApplySoftFlattenPolygonWithPlane(
+                        edit.heights,
+                        edit.resolution,
+                        edit.position,
+                        edit.size,
+                        lotPolygon,
+                        lotMinX,
+                        lotMaxX,
+                        lotMinZ,
+                        lotMaxZ,
+                        planeLot,
+                        lotFalloff,
+                        lotBlendStrength
+                    );
+                }
+            }
+
+            report.touchedHeightSamples += edit.touched;
+            edit.Commit();
         }
 
-        if (report.touchedHeightSamples > 0)
+        for (int i = 0; i < count; i++)
         {
-            terrainData.SetHeights(0, 0, heights);
-            EditorUtility.SetDirty(terrainData);
+            if (planes[i].HasValue && !onTerrain[i]) report.blocksOutsideTerrain++;
+            if (modified[i]) report.modifiedBlocks++;
         }
 
         return report;

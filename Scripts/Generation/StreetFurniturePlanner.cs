@@ -75,6 +75,15 @@ public static class StreetFurniturePlanner
     }
 
     public static StreetFurniturePlan Plan(RoadDetailResult details, IReadOnlyList<StreetFurnitureRule> rules, int seed)
+        => Plan(details, rules, seed, null);
+
+    /// <summary>
+    /// Come <see cref="Plan(RoadDetailResult, IReadOnlyList{StreetFurnitureRule}, int)"/>; <paramref name="zoneAt"/>
+    /// restituisce la zona dell'isolato in un punto (null fuori dagli isolati) e serve al filtro
+    /// <see cref="StreetFurnitureRule.onlyZones"/>. Senza, le regole con filtro di zona non piazzano nulla.
+    /// </summary>
+    public static StreetFurniturePlan Plan(RoadDetailResult details, IReadOnlyList<StreetFurnitureRule> rules, int seed,
+        System.Func<Vector3, ZoneType> zoneAt)
     {
         var plan = new StreetFurniturePlan();
         if (details == null || rules == null) return plan;
@@ -99,10 +108,10 @@ public static class StreetFurniturePlanner
                     PlanApproaches(plan, occupancy, details, rule, index, seed);
                     break;
                 case StreetFurniturePlacement.BlockCorner:
-                    PlanCorners(plan, occupancy, details, rule, index, seed);
+                    PlanCorners(plan, occupancy, details, rule, index, seed, zoneAt);
                     break;
                 default:
-                    PlanSidewalks(plan, occupancy, details, rule, index, seed);
+                    PlanSidewalks(plan, occupancy, details, rule, index, seed, zoneAt);
                     break;
             }
         }
@@ -122,7 +131,7 @@ public static class StreetFurniturePlanner
     // ── Lungo i marciapiedi ──────────────────────────────────────────────────
 
     private static void PlanSidewalks(StreetFurniturePlan plan, Occupancy occupancy, RoadDetailResult details,
-        StreetFurnitureRule rule, int ruleIndex, int seed)
+        StreetFurnitureRule rule, int ruleIndex, int seed, System.Func<Vector3, ZoneType> zoneAt)
     {
         float spacing = Mathf.Max(1f, rule.spacing);
         foreach (RoadSidewalkSpan span in details.sidewalkSpans)
@@ -130,7 +139,14 @@ public static class StreetFurniturePlanner
             if (!Matches(rule, span.key, span.level, span.width)) continue;
             if (rule.side == StreetFurnitureSide.Left && span.side != 0) continue;
             if (rule.side == StreetFurnitureSide.Right && span.side != 1) continue;
+            if (rule.streetShare < 1f &&
+                Random01(Hash(seed, ruleIndex, span.segmentId, span.side, -1), 9) >= rule.streetShare) continue;
             float length = PolylineLength(span.curb);
+            if (HasZoneFilter(rule))
+            {
+                SampleSpan(span, length * 0.5f, out Vector3 middle, out Vector3 inward, out _);
+                if (!ZoneAllowed(rule, zoneAt, middle + inward * (span.width + 3f))) continue;
+            }
             float clearance = Mathf.Max(0f, rule.endClearance);
             float usable = length - 2f * clearance;
             if (usable < 0f) continue;
@@ -165,13 +181,15 @@ public static class StreetFurniturePlanner
     // ── Angoli ───────────────────────────────────────────────────────────────
 
     private static void PlanCorners(StreetFurniturePlan plan, Occupancy occupancy, RoadDetailResult details,
-        StreetFurnitureRule rule, int ruleIndex, int seed)
+        StreetFurnitureRule rule, int ruleIndex, int seed, System.Func<Vector3, ZoneType> zoneAt)
     {
         for (int i = 0; i < details.corners.Count; i++)
         {
             RoadCornerInfo corner = details.corners[i];
             if (corner.nodeDegree < rule.minNodeDegree) continue;
             if (!Matches(rule, corner.key, corner.level, corner.sidewalkWidth)) continue;
+            if (HasZoneFilter(rule) &&
+                !ZoneAllowed(rule, zoneAt, corner.curbPoint + corner.towardBlock * (corner.sidewalkWidth + 3f))) continue;
             uint hash = Hash(seed, ruleIndex, corner.nodeId, i, 0);
             if (Random01(hash, 1) >= rule.probability) continue;
 
@@ -219,6 +237,20 @@ public static class StreetFurniturePlanner
     }
 
     // ── Comuni ───────────────────────────────────────────────────────────────
+
+    private static bool HasZoneFilter(StreetFurnitureRule rule)
+    {
+        if (rule.onlyZones == null) return false;
+        foreach (ZoneType zone in rule.onlyZones)
+            if (zone != null) return true;
+        return false;
+    }
+
+    private static bool ZoneAllowed(StreetFurnitureRule rule, System.Func<Vector3, ZoneType> zoneAt, Vector3 probe)
+    {
+        ZoneType zone = zoneAt != null ? zoneAt(probe) : null;
+        return zone != null && rule.onlyZones.Contains(zone);
+    }
 
     private static bool Matches(StreetFurnitureRule rule, object key, RoadHierarchyLevel level, float sidewalkWidth)
     {
@@ -270,7 +302,7 @@ public static class StreetFurniturePlanner
         float yaw = forward.sqrMagnitude > 1e-6f
             ? Mathf.Atan2(forward.x, forward.z) * Mathf.Rad2Deg
             : Random01(hash, 3) * 360f;
-        yaw += rule.yawOffset + (Random01(hash, 4) * 2f - 1f) * rule.randomYaw;
+        yaw += PrefabForwardUtility.Yaw(rule.forward) + rule.yawOffset + (Random01(hash, 4) * 2f - 1f) * rule.randomYaw;
         int prefabCount = rule.prefabs != null ? rule.prefabs.Count : 0;
         float minScale = Mathf.Min(rule.scaleRange.x, rule.scaleRange.y);
         float maxScale = Mathf.Max(rule.scaleRange.x, rule.scaleRange.y);

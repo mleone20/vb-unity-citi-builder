@@ -10,6 +10,13 @@ public sealed class ModularPiece
 {
     public GameObject prefab;
     [Min(0f)] public float weight = 1f;
+    [Tooltip("Moduli occupati in larghezza (facciate, piano terra, ingressi, parapetti). 2 = largo due moduli.")]
+    [Min(1)] public int modules = 1;
+    [Tooltip("Piani occupati in altezza (solo facciate dei piani superiori). 2 = alto due piani.")]
+    [Min(1)] public int floors = 1;
+
+    public int Modules => Mathf.Max(1, modules);
+    public int Floors => Mathf.Max(1, floors);
 }
 
 /// <summary>Arretramento della sagoma oltre una certa quota (grattacieli "a gradoni").</summary>
@@ -27,7 +34,8 @@ public sealed class ModularSetback
 /// <para>
 /// Convenzione dei prefab (larghezza = <see cref="ModularBuildingKit.moduleWidth"/>):
 /// facciate, piano terra, ingressi e parapetti hanno il pivot in basso al centro della faccia
-/// esterna, l'asse +Z verso l'esterno dell'edificio e la larghezza lungo X; le tegole del tetto
+/// esterna, l'asse +Z verso l'esterno dell'edificio e la larghezza lungo X. Un pezzo può occupare più
+/// moduli in larghezza e (le facciate) più piani in altezza: vedi <see cref="ModularPiece.modules"/>. Le tegole del tetto
 /// hanno il pivot al centro della cella; gli oggetti sul tetto hanno il pivot alla base.
 /// </para>
 /// </summary>
@@ -70,7 +78,7 @@ public sealed class ModularBuildingStyle
 /// composto impilando moduli di facciata su una griglia regolare (vedi
 /// <see cref="BSCCityBuilder.Generation.ModularBuildingPlanner"/>). Si assegna a uno ZoneType.
 /// </summary>
-[CreateAssetMenu(fileName = "ModularBuildingKit", menuName = "City Builder/Modular Building Kit")]
+[CreateAssetMenu(fileName = "ModularBuildingKit", menuName = "City Builder/Avanzate/Modular Building Kit")]
 public class ModularBuildingKit : ScriptableObject
 {
     [Header("Griglia")]
@@ -86,6 +94,11 @@ public class ModularBuildingKit : ScriptableObject
     [Tooltip("Moduli in profondità: minimo e massimo.")]
     [Min(1)] public int minDepthModules = 2;
     [Min(1)] public int maxDepthModules = 6;
+
+    [Header("Proporzioni")]
+    [Tooltip("Altezza massima rispetto al lato corto dell'impronta (7 = alta al più 7 volte la larghezza). " +
+             "Evita torri ad ago sui lotti stretti; 0 = nessun limite.")]
+    [Min(0f)] public float maxSlenderness = 7f;
 
     [Header("Output")]
     [Tooltip("Unisce le mesh dei pezzi per materiale: pochi oggetti per edificio (consigliato).")]

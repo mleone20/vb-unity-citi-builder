@@ -17,7 +17,6 @@ namespace BSCCityBuilder.Editor.Tools
 /// </summary>
 public static class CityBuilderMenu
 {
-    [MenuItem("Assets/Create/CityData")]
     public static void CreateCityData()
     {
         CityData newData = ScriptableObject.CreateInstance<CityData>();
@@ -35,6 +34,19 @@ public static class CityBuilderMenu
     public static void SetupDefaultZoneTypes()
     {
         string baseFolder = CityBuilderAssetPaths.DataFolder + "/ZoneTypes";
+        int createdCount = EnsureDefaultZoneTypes();
+        string message = createdCount > 0
+            ? $"Creati {createdCount} asset ZoneType in {baseFolder}."
+            : "Tutti i ZoneType di default sono già presenti.";
+
+        Debug.Log($"[CityBuilder] {message}");
+        EditorUtility.DisplayDialog("Setup Zone Types", message, "OK");
+    }
+
+    /// <summary>Crea (se mancano) le 5 zone di default senza dialoghi; restituisce quante ne ha create.</summary>
+    public static int EnsureDefaultZoneTypes()
+    {
+        string baseFolder = CityBuilderAssetPaths.DataFolder + "/ZoneTypes";
         CityBuilderAssetPaths.EnsureFolder(baseFolder);
 
         // I 5 ZoneType corrispondono 1:1 ai ring del preset americano:
@@ -49,13 +61,7 @@ public static class CityBuilderMenu
 
         AssetDatabase.SaveAssets();
         AssetDatabase.Refresh();
-
-        string message = createdCount > 0
-            ? $"Creati {createdCount} asset ZoneType in {baseFolder}."
-            : "Tutti i ZoneType di default sono già presenti.";
-
-        Debug.Log($"[CityBuilder] {message}");
-        EditorUtility.DisplayDialog("Setup Zone Types", message, "OK");
+        return createdCount;
     }
 
     /// <summary>
@@ -327,6 +333,24 @@ public static class CityBuilderMenu
         return result;
     }
 
+    /// <summary>Assegna i materiali base (asfalto, marciapiede, cordolo, strisce) ai campi vuoti del profilo.</summary>
+    public static void ApplyBaseRoadMaterials(RoadProfile profile)
+    {
+        if (profile == null) return;
+        string materials = CrossSectionFolder + "/Materials";
+        CityBuilderAssetPaths.EnsureFolder(materials);
+        Undo.RecordObject(profile, "Materiali base strada");
+        if (profile.meshMaterial == null) profile.meshMaterial = CreateOrLoadMaterial(materials, "Asphalt", new Color(0.18f, 0.18f, 0.19f));
+        if (profile.sidewalkMaterial == null) profile.sidewalkMaterial = CreateOrLoadMaterial(materials, "Sidewalk", new Color(0.62f, 0.61f, 0.58f));
+        if (profile.curbMaterial == null) profile.curbMaterial = CreateOrLoadMaterial(materials, "Curb", new Color(0.52f, 0.51f, 0.49f));
+        if (profile.markingMaterial == null && (profile.laneMarkings || profile.crosswalks))
+            profile.markingMaterial = CreateOrLoadMaterial(materials, "Marking", new Color(0.92f, 0.92f, 0.90f));
+        if (profile.centerLineMaterial == null && profile.laneMarkings)
+            profile.centerLineMaterial = CreateOrLoadMaterial(materials, "CenterLine", new Color(0.95f, 0.72f, 0.12f));
+        EditorUtility.SetDirty(profile);
+        AssetDatabase.SaveAssets();
+    }
+
     private static RoadProfile CreateCrossSectionProfile(string folder, string assetName, RoadHierarchyLevel level,
         Color color, CrossSectionProfiles result, System.Action<RoadProfile> setup)
     {
@@ -460,6 +484,16 @@ public static class CityBuilderMenu
 
     public static void CreateExamplePrefabsAndZoneData()
     {
+        EnsureExamplePrefabsAndZoneData();
+        EditorUtility.DisplayDialog(
+            "Example Prefabs Creati",
+            $"Creati 13 prefab di esempio con materiali colorati.\n\nPath: {CityBuilderAssetPaths.DataFolder}/Examples\n\nI prefab sono stati collegati alle 5 ZoneType.",
+            "OK");
+    }
+
+    /// <summary>Crea i prefab di esempio e li collega alle 5 zone di default, senza dialoghi.</summary>
+    public static void EnsureExamplePrefabsAndZoneData()
+    {
         string examplesRoot  = CityBuilderAssetPaths.DataFolder + "/Examples";
         string materialsPath = examplesRoot + "/Materials";
         string prefabsPath   = examplesRoot + "/Prefabs";
@@ -518,11 +552,6 @@ public static class CityBuilderMenu
         AssetDatabase.SaveAssets();
         AssetDatabase.Refresh();
 
-        EditorUtility.DisplayDialog(
-            "Example Prefabs Creati",
-            $"Creati 13 prefab di esempio con materiali colorati.\n\nPath: {examplesRoot}\n\nI prefab sono stati collegati alle 5 ZoneType.",
-            "OK");
-
         Debug.Log("[CityBuilder] CreateExamplePrefabsAndZoneData completato.");
     }
 
@@ -542,13 +571,12 @@ public static class CityBuilderMenu
         Debug.Log("[CityBuilder] Plugin settings: " + AssetDatabase.GetAssetPath(settings));
     }
 
-    [MenuItem("Tools/City Builder/Open Plugin Browser")]
     public static void OpenPluginBrowser()
     {
         CityPluginBrowserWindow.ShowWindow();
     }
 
-    [MenuItem("Tools/City Builder/Reload Plugin Registry")]
+    [MenuItem("Tools/City Builder/Avanzate/Ricarica registro plugin", false, 301)]
     public static void ReloadPluginRegistry()
     {
         CityPluginRegistry.Refresh();
@@ -571,6 +599,17 @@ public static class CityBuilderMenu
             string folderName = System.IO.Path.GetFileName(folderPath);
             AssetDatabase.CreateFolder(parent, folderName);
         }
+    }
+
+    /// <summary>Materiale di esempio per il suolo degli isolati (pavimentazione grigio-bruna).</summary>
+    public static Material CreateExampleBlockGroundMaterial()
+    {
+        string materials = CityBuilderAssetPaths.DataFolder + "/OpenSpace/Materials";
+        CityBuilderAssetPaths.EnsureFolder(CityBuilderAssetPaths.DataFolder + "/OpenSpace");
+        CityBuilderAssetPaths.EnsureFolder(materials);
+        Material material = CreateOrLoadMaterial(materials, "BlockGround", new Color(0.5f, 0.47f, 0.42f));
+        AssetDatabase.SaveAssets();
+        return material;
     }
 
     private static Material CreateOrLoadMaterial(string folder, string matName, Color color)
@@ -999,7 +1038,7 @@ public static class CityBuilderMenu
         Selection.activeObject = kit;
         EditorUtility.DisplayDialog("Edifici modulari",
             "Kit di esempio pronto in " + AssetDatabase.GetAssetPath(kit) +
-            ".\nAssegnalo al campo 'Modular Kit' di uno ZoneType, rigenera i lotti e poi spawna gli edifici.", "OK");
+            ".\nTrascinalo tra gli edifici di una zona nella tavolozza dello stile, poi ricostruisci la città.", "OK");
     }
 
     /// <summary>
@@ -1284,7 +1323,7 @@ public static class CityBuilderMenu
 
     // ─────────────────────────────────────────────────────────────────────────
 
-    [MenuItem("Tools/City Builder/Planarize Road Network")]
+    [MenuItem("Tools/City Builder/Avanzate/Planarizza rete stradale", false, 302)]
     public static void PlanarizeExistingNetworkMenu()
     {
         CityManager manager = Object.FindAnyObjectByType<CityManager>();

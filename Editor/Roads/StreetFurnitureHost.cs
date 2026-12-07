@@ -57,13 +57,14 @@ public static class StreetFurnitureHost
         {
             result.messages.Add("Nessun marciapiede: imposta sidewalkWidth nei RoadProfile (sezione stradale).");
         }
-        StreetFurniturePlan plan = StreetFurniturePlanner.Plan(details, set.rules, set.seed);
+        StreetFurniturePlan plan = StreetFurniturePlanner.Plan(details, set.rules, set.seed,
+            ZoneLookup(manager.GetCityData()));
         result.rejectedByClearance = plan.rejectedByClearance;
 
         Clear(manager);
         var root = new GameObject(OutputRootName);
         root.transform.SetParent(manager.transform, false);
-        Undo.RegisterCreatedObjectUndo(root, "Generate Street Furniture");
+        CityGeneratedUndo.RegisterCreated(root, "Generate Street Furniture");
 
         var groups = new Dictionary<int, Transform>();
         foreach (StreetFurnitureInstance instance in plan.placements)
@@ -93,6 +94,7 @@ public static class StreetFurnitureHost
             }
             spawned.transform.SetPositionAndRotation(instance.position, instance.rotation * prefab.transform.rotation);
             spawned.transform.localScale = prefab.transform.localScale * instance.scale;
+            CityGeneratedUndo.RecordPrefabInstance(spawned);
             result.placed++;
         }
 
@@ -103,6 +105,38 @@ public static class StreetFurnitureHost
                 result.messages.Add("La regola '" + rule.name + "' non ha piazzato nulla (filtri, marciapiedi o spazio).");
         }
         return result;
+    }
+
+    /// <summary>Zona dell'isolato che contiene un punto (in pianta), null fuori dagli isolati.</summary>
+    public static System.Func<Vector3, ZoneType> ZoneLookup(CityData data)
+    {
+        var polygons = new List<KeyValuePair<List<Vector2>, ZoneType>>();
+        var bounds = new List<Rect>();
+        if (data != null)
+        {
+            foreach (CityBlock block in data.blocks)
+            {
+                if (block == null || block.zoning == null || block.vertices == null || block.vertices.Count < 3) continue;
+                var polygon = new List<Vector2>(block.vertices.Count);
+                float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+                foreach (Vector3 v in block.vertices)
+                {
+                    polygon.Add(new Vector2(v.x, v.z));
+                    minX = Mathf.Min(minX, v.x); maxX = Mathf.Max(maxX, v.x);
+                    minY = Mathf.Min(minY, v.z); maxY = Mathf.Max(maxY, v.z);
+                }
+                polygons.Add(new KeyValuePair<List<Vector2>, ZoneType>(polygon, block.zoning));
+                bounds.Add(Rect.MinMaxRect(minX, minY, maxX, maxY));
+            }
+        }
+        return point =>
+        {
+            var p = new Vector2(point.x, point.z);
+            for (int i = 0; i < polygons.Count; i++)
+                if (bounds[i].Contains(p) && CityPolygon2D.ContainsPoint(polygons[i].Key, p))
+                    return polygons[i].Value;
+            return null;
+        };
     }
 
     /// <summary>Profili usati dai segmenti della città (incluso quello predefinito per i segmenti senza profilo).</summary>
@@ -133,7 +167,7 @@ public static class StreetFurnitureHost
         if (manager == null) return false;
         Transform existing = manager.transform.Find(OutputRootName);
         if (existing == null) return false;
-        Undo.DestroyObjectImmediate(existing.gameObject);
+        CityGeneratedUndo.Destroy(existing.gameObject);
         return true;
     }
 }

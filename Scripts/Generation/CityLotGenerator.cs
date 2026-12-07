@@ -102,8 +102,8 @@ public static class CityLotGenerator
 
         // Zona con kit modulare e senza profilo: suddivisione catastale con particelle
         // dimensionate sul kit (gli edifici si compongono a moduli, non servono prefab).
-        if (zoning != null && zoning.modularKit != null && zoning.modularKit.styles != null
-            && zoning.modularKit.styles.Count > 0)
+        ModularBuildingKit layoutKit = zoning != null ? zoning.GetPrimaryModularKit() : null;
+        if (layoutKit != null)
         {
             var modularContext = new BlockLayoutOperationContext
             {
@@ -115,7 +115,7 @@ public static class CityLotGenerator
                 buildableArea = block.buildableVertices,
                 lotSelectionPlugin = lotSelectionPlugin
             };
-            CityLotSubdivider.Apply(modularContext, CityLotSubdivider.SettingsFor(zoning.modularKit), null, null);
+            CityLotSubdivider.Apply(modularContext, CityLotSubdivider.SettingsFor(layoutKit), null, null);
             block.generatedLayoutAreas.AddRange(modularContext.reservedAreas);
             CityTerrain.FilterLots(cityData, block, modularContext.lots);
             ApplyHeights(cityData, block, zoning, modularContext.lots);
@@ -701,7 +701,7 @@ public static class CityLotGenerator
             {
                 prefab = entry.prefab,
                 meta = entry.prefab.GetComponent<CityBuilderPrefab>(),
-                weight = Mathf.Clamp01(entry.spawnProbability)
+                weight = Mathf.Max(0f, entry.spawnProbability)
             });
             CityLotCandidate added = result[result.Count - 1];
             added.height = added.meta != null ? added.meta.GetBuildingHeight() : 0f;

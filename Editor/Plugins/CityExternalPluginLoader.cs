@@ -21,7 +21,7 @@ public static class CityExternalPluginLoader
 
     public static IReadOnlyList<CityPluginManifest> LoadedManifests => Loaded;
 
-    [MenuItem("Tools/City Builder/Refresh External Plugins")]
+    [MenuItem("Tools/City Builder/Avanzate/Ricarica plugin esterni", false, 300)]
     public static void ScanManifests()
     {
         Loaded.Clear();

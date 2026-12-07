@@ -9,12 +9,16 @@ public sealed class OpenSpaceArea
 {
     public string typeId;
     public List<Vector2> polygon = new List<Vector2>();
-    /// <summary>Quota del suolo dell'area.</summary>
+    /// <summary>Quota del suolo dell'area (se non c'è un piano).</summary>
     public float y;
+    /// <summary>Suolo inclinato: se presente, sostituisce <see cref="y"/> punto per punto.</summary>
+    public CityBlockPlane? plane;
     /// <summary>Seme stabile dell'area (es. dal blocco).</summary>
     public int seed;
     /// <summary>Impronte da evitare (edifici, altre aree).</summary>
     public List<List<Vector2>> obstacles = new List<List<Vector2>>();
+    /// <summary>Niente superficie di suolo (c'è già il suolo degli isolati): solo vialetti e oggetti.</summary>
+    public bool skipGround;
 }
 
 public enum OpenSpaceSurfaceKind { Ground, Path }
@@ -139,13 +143,16 @@ public static class OpenSpacePlanner
     private static void FillArea(OpenSpacePlan plan, OpenSpaceArea area, List<Vector2> polygon, float surface,
         OpenSpaceStyle style, int styleIndex, int seed)
     {
-        float groundY = area.y + style.groundHeight;
+        CityBlockPlane ground0 = (area.plane ?? CityBlockPlane.Flat(area.y)).Offset(style.groundHeight);
 
         // Suolo.
-        var ground = new OpenSpaceSurface { styleIndex = styleIndex, kind = OpenSpaceSurfaceKind.Ground };
-        foreach (Vector2 p in polygon) ground.vertices.Add(new Vector3(p.x, groundY, p.y));
-        ground.triangles.AddRange(Triangulate(polygon));
-        plan.surfaces.Add(ground);
+        if (!area.skipGround)
+        {
+            var ground = new OpenSpaceSurface { styleIndex = styleIndex, kind = OpenSpaceSurfaceKind.Ground };
+            foreach (Vector2 p in polygon) ground.vertices.Add(new Vector3(p.x, ground0.HeightAt(p), p.y));
+            ground.triangles.AddRange(Triangulate(polygon));
+            plan.surfaces.Add(ground);
+        }
 
         Vector2 axis = LongestEdgeDirection(polygon);
         Vector2 normal = CityPolygon2D.LeftNormal(axis);
@@ -177,7 +184,7 @@ public static class OpenSpacePlanner
                 };
                 if (segment.length < style.pathWidth * 2f) continue;
                 paths.Add(segment);
-                AddQuad(plan, styleIndex, segment, halfPath, groundY + PathLift);
+                AddQuad(plan, styleIndex, segment, halfPath, ground0.Offset(PathLift));
             }
         }
 
@@ -190,12 +197,12 @@ public static class OpenSpacePlanner
             && !NearObstacle(area.obstacles, center, style.plazaRadius))
         {
             plaza = style.plazaRadius;
-            if (plaza > 0.1f) AddDisc(plan, styleIndex, center, plaza, groundY + PlazaLift);
+            if (plaza > 0.1f) AddDisc(plan, styleIndex, center, plaza, ground0.Offset(PlazaLift));
             plan.items.Add(new OpenSpaceItem
             {
                 styleIndex = styleIndex, role = OpenSpaceItemRole.Centerpiece,
                 prefabIndex = Pick(style.centerpieces.Count, Random01(seed, 1, 0)),
-                position = new Vector3(center.x, groundY + (plaza > 0.1f ? PlazaLift : 0f), center.y),
+                position = new Vector3(center.x, ground0.HeightAt(center) + (plaza > 0.1f ? PlazaLift : 0f), center.y),
                 yaw = Yaw(axis), scale = 1f
             });
             occupancy.Add(center, Mathf.Max(1f, plaza * 0.5f));
@@ -223,7 +230,7 @@ public static class OpenSpacePlanner
                     {
                         styleIndex = styleIndex, role = OpenSpaceItemRole.Border,
                         prefabIndex = Pick(style.borderPrefabs.Count, Random01(seed, 2, index)),
-                        position = new Vector3(p.x, groundY, p.y), yaw = Yaw(-inward), scale = 1f
+                        position = new Vector3(p.x, ground0.HeightAt(p), p.y), yaw = Yaw(-inward), scale = 1f
                     });
                     occupancy.Add(p, 0.4f);
                 }
@@ -255,7 +262,7 @@ public static class OpenSpacePlanner
                         int salt = (s * 2 + (side + 1) / 2) * 4096 + step;
                         if (Random01(seed, 100 + k, salt) >= scatter.probability) continue;
                         if (!Accept(polygon, area, paths, center, plaza, occupancy, scatter, p, radius, offset - 0.05f)) continue;
-                        AddScatter(plan, styleIndex, k, scatter, seed, salt, p, groundY, Yaw(-sideNormal));
+                        AddScatter(plan, styleIndex, k, scatter, seed, salt, p, ground0.HeightAt(p), Yaw(-sideNormal));
                         occupancy.Add(p, radius);
                     }
                 }
@@ -274,7 +281,7 @@ public static class OpenSpacePlanner
                         Mathf.Lerp(min.y, max.y, Random01(seed, 200 + k, n * 2 + 1)));
                     if (!Accept(polygon, area, paths, center, plaza, occupancy, scatter, p, radius, halfPath + scatter.pathClearance)) continue;
                     float yaw = scatter.randomYaw > 0f ? (Random01(seed, 300 + k, n) * 2f - 1f) * scatter.randomYaw : 0f;
-                    AddScatter(plan, styleIndex, k, scatter, seed, n, p, groundY, yaw);
+                    AddScatter(plan, styleIndex, k, scatter, seed, n, p, ground0.HeightAt(p), yaw);
                     occupancy.Add(p, radius);
                     placed++;
                 }
@@ -301,7 +308,7 @@ public static class OpenSpacePlanner
         {
             styleIndex = styleIndex, role = OpenSpaceItemRole.Scatter, scatterIndex = scatterIndex,
             prefabIndex = Pick(scatter.prefabs.Count, Random01(seed, 500 + scatterIndex, salt)),
-            position = new Vector3(p.x, y, p.y), yaw = yaw, scale = scale
+            position = new Vector3(p.x, y, p.y), yaw = yaw + PrefabForwardUtility.Yaw(scatter.forward), scale = scale
         });
     }
 
@@ -392,25 +399,26 @@ public static class OpenSpacePlanner
         return !float.IsInfinity(t0) && !float.IsInfinity(t1) && t1 > t0;
     }
 
-    private static void AddQuad(OpenSpacePlan plan, int styleIndex, Segment segment, float half, float y)
+    private static void AddQuad(OpenSpacePlan plan, int styleIndex, Segment segment, float half, CityBlockPlane y)
     {
         Vector2 side = CityPolygon2D.LeftNormal(segment.direction) * half;
         var quad = new OpenSpaceSurface { styleIndex = styleIndex, kind = OpenSpaceSurfaceKind.Path };
         Vector2[] corners = { segment.a - side, segment.b - side, segment.b + side, segment.a + side };
-        foreach (Vector2 c in corners) quad.vertices.Add(new Vector3(c.x, y, c.y));
+        foreach (Vector2 c in corners) quad.vertices.Add(new Vector3(c.x, y.HeightAt(c), c.y));
         quad.triangles.AddRange(new[] { 0, 2, 1, 0, 3, 2 });
         plan.surfaces.Add(quad);
     }
 
-    private static void AddDisc(OpenSpacePlan plan, int styleIndex, Vector2 center, float radius, float y)
+    private static void AddDisc(OpenSpacePlan plan, int styleIndex, Vector2 center, float radius, CityBlockPlane y)
     {
         const int segments = 32;
         var disc = new OpenSpaceSurface { styleIndex = styleIndex, kind = OpenSpaceSurfaceKind.Path };
-        disc.vertices.Add(new Vector3(center.x, y, center.y));
+        disc.vertices.Add(new Vector3(center.x, y.HeightAt(center), center.y));
         for (int i = 0; i < segments; i++)
         {
             float angle = i * Mathf.PI * 2f / segments;
-            disc.vertices.Add(new Vector3(center.x + Mathf.Cos(angle) * radius, y, center.y + Mathf.Sin(angle) * radius));
+            float x = center.x + Mathf.Cos(angle) * radius, z = center.y + Mathf.Sin(angle) * radius;
+            disc.vertices.Add(new Vector3(x, y.HeightAt(x, z), z));
         }
         for (int i = 0; i < segments; i++)
         {

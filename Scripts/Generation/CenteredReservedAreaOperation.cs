@@ -4,7 +4,7 @@ using BSCCityBuilder.Core;
 
 namespace BSCCityBuilder.Generation
 {
-[CreateAssetMenu(fileName = "CenteredArea", menuName = "City Builder/Layout Operations/Centered Reserved Area")]
+[CreateAssetMenu(fileName = "CenteredArea", menuName = "City Builder/Avanzate/Layout Operations/Centered Reserved Area")]
 public class CenteredReservedAreaOperation : BlockLayoutOperation
 {
     public string typeId = "reserved";

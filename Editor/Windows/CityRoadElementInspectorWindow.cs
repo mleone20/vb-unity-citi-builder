@@ -13,7 +13,7 @@ public sealed class CityRoadElementInspectorWindow : EditorWindow
     private CityManager manager;
     private Vector2 scrollPosition;
 
-    [MenuItem("Tools/City Builder/Road Selection Inspector")]
+    [MenuItem("Tools/City Builder/Avanzate/Ispettore strade", false, 104)]
     public static void OpenFromMenu()
     {
         ShowForManager(CityManagerSceneUtility.Find());
@@ -150,13 +150,7 @@ public sealed class CityRoadElementInspectorWindow : EditorWindow
                 MessageType.None);
             generateIsland = EditorGUILayout.Toggle("Genera isola", generateIsland);
             if (generateIsland)
-            {
-                islandMaterial = (Material)EditorGUILayout.ObjectField(
-                    "Materiale isola",
-                    islandMaterial,
-                    typeof(Material),
-                    false);
-            }
+                islandMaterial = CityBuilderWindow.RoundaboutIslandField(manager != null ? manager.GetStyle() : null, islandMaterial);
 
             float outerRadius =
                 Mathf.Max(1f, islandRadius) + Mathf.Max(2f, carriagewayWidth);

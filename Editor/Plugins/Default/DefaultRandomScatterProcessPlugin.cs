@@ -82,8 +82,13 @@ public class DefaultRandomScatterProcessPlugin : ICityProcessPlugin, ICityProces
         CityData cityData = context.cityData;
         CityPluginSettings settings = CityPluginSettingsEditorUtility.GetOrCreateSettings();
 
-        Undo.RecordObject(cityData, "Default Random Scatter Generate All");
-        cityData.Clear();
+        // Tramite il manager: azzera anche gli indici della modifica in blocco, che altrimenti ricorderebbero la rete di prima.
+        if (context.manager.GetCityData() == cityData) context.manager.ClearForRegeneration();
+        else
+        {
+            Undo.RecordObject(cityData, "Default Random Scatter Generate All");
+            cityData.Clear();
+        }
 
         var rng = new System.Random(cfg.randomSeed);
         var nodeIds = new List<int>(Mathf.Max(0, cfg.nodeCount));

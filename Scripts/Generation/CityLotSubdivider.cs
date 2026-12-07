@@ -218,15 +218,14 @@ public static class CityLotSubdivider
         CityLotSubdivisionSettings settings, int parcelIndex, float y, float buildingHeight,
         CityHeightEvaluator heights)
     {
-        ModularBuildingKit kit = context.zoneType != null ? context.zoneType.modularKit : null;
-        if (kit != null && kit.styles != null && kit.styles.Count > 0
-            && (candidates.Count == 0 || Hash01(context.seed, parcelIndex) < context.zoneType.modularShare))
-        {
-            CityLot modular = TryBuildModularLot(context, parcel, kit, parcelIndex, y, buildingHeight);
-            if (modular != null || candidates.Count == 0) return modular;
-        }
+        // Kit modulari e prefab interi sono edifici della zona: si sceglie in proporzione ai pesi,
+        // tra i kit e i prefab che entrano nella particella.
+        ZoneType zone = context.zoneType;
+        ModularBuildingKit kit = zone != null && zone.HasModularKits
+            ? zone.PickModularKit(Hash01(context.seed ^ 0x5bd1e995, parcelIndex))
+            : null;
+        if (kit == null && candidates.Count == 0) return null;
 
-        if (candidates.Count == 0) return null;
         Vector2 a = parcel.frontageStart;
         Vector2 b = parcel.frontageEnd;
         float frontLength = Vector2.Distance(a, b);
@@ -237,6 +236,7 @@ public static class CityLotSubdivider
         var fitting = new List<int>();
         var offsets = new List<float>();
         var preferred = new List<int>();
+        float fittingWeight = 0f;
         for (int c = 0; c < candidates.Count; c++)
         {
             if (candidates[c].meta == null) continue;
@@ -244,7 +244,20 @@ public static class CityLotSubdivider
             if (!TryFit(parcel.polygon, a, direction, inward, frontLength, footprint, out float offset)) continue;
             fitting.Add(c);
             offsets.Add(offset);
+            fittingWeight += Mathf.Max(0f, candidates[c].weight);
             if (footprint.x >= settings.minimumFill * frontLength) preferred.Add(fitting.Count - 1);
+        }
+
+        if (kit != null)
+        {
+            float kitWeight = zone.TotalModularKitWeight;
+            bool modularFirst = fitting.Count == 0 || fittingWeight <= 0f ||
+                                Hash01(context.seed, parcelIndex) * (kitWeight + fittingWeight) < kitWeight;
+            if (modularFirst)
+            {
+                CityLot modular = TryBuildModularLot(context, parcel, kit, parcelIndex, y, buildingHeight);
+                if (modular != null || fitting.Count == 0) return modular;
+            }
         }
         if (fitting.Count == 0) return null;
 

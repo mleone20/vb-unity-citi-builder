@@ -167,7 +167,7 @@ public sealed class OpenSpaceTests
         Transform root = managerObject.transform.Find(OpenSpaceHost.OutputRootName);
 
         Assert.That(result.areas, Is.EqualTo(1));
-        Assert.That(result.meshes, Is.EqualTo(2), "una mesh per materiale (prato, ghiaia)");
+        Assert.That(result.meshes, Is.EqualTo(2), "una mesh per materiale e cella (prato, ghiaia: una cella sola)");
         Assert.That(result.items, Is.GreaterThan(30));
         Assert.That(root, Is.Not.Null);
         foreach (MeshFilter filter in root.GetComponentsInChildren<MeshFilter>())

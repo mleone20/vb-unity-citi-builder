@@ -64,20 +64,13 @@ public class ZoneTypeEditor : UnityEditor.Editor
 
         EditorGUILayout.Space();
         EditorGUILayout.LabelField("Edifici modulari", EditorStyles.boldLabel);
-        SerializedProperty modularKit = serializedObject.FindProperty("modularKit");
-        EditorGUILayout.PropertyField(modularKit, new GUIContent("Modular Kit"));
-        if (modularKit.objectReferenceValue != null)
-        {
-            EditorGUILayout.PropertyField(serializedObject.FindProperty("modularShare"), new GUIContent("Quota modulare"));
-            EditorGUILayout.HelpBox(
-                "Gli edifici vengono composti dal kit fino all'altezza obiettivo del lotto. " +
-                "Dopo aver cambiato il kit rigenera i lotti, poi spawna gli edifici.",
-                MessageType.Info);
-        }
-        else if (GUILayout.Button("Crea kit modulare di esempio"))
-        {
-            modularKit.objectReferenceValue = CityBuilderMenu.CreateExampleModularKit();
-        }
+        var zoneType = (ZoneType)target;
+        EditorGUILayout.HelpBox(
+            "I kit modulari sono edifici della zona come i prefab: si aggiungono nella tavolozza dello stile " +
+            "(o in 'Building Prefabs', campo Modular Kit al posto del prefab). Il peso di ogni voce decide quanto spesso viene scelta.",
+            MessageType.None);
+        if (zoneType.HasModularKits && zoneType.TotalPrefabWeight > 0f)
+            EditorGUILayout.LabelField($"Circa {zoneType.EstimatedModularShare:P0} dei lotti con edifici modulari (dai pesi).", EditorStyles.miniLabel);
 
         EditorGUILayout.Space();
         EditorGUILayout.LabelField("Prefab Preview", EditorStyles.boldLabel);
@@ -140,7 +133,9 @@ public class ZoneTypeEditor : UnityEditor.Editor
             SerializedProperty probabilityProperty = element.FindPropertyRelative("spawnProbability");
 
             GameObject prefab = prefabProperty != null ? prefabProperty.objectReferenceValue as GameObject : null;
-            float probability = probabilityProperty != null ? Mathf.Clamp01(probabilityProperty.floatValue) : 1f;
+            SerializedProperty kitProperty = element.FindPropertyRelative("modularKit");
+            ModularBuildingKit kit = prefab == null && kitProperty != null ? kitProperty.objectReferenceValue as ModularBuildingKit : null;
+            float probability = probabilityProperty != null ? Mathf.Max(0f, probabilityProperty.floatValue) : 1f;
 
             EditorGUILayout.BeginVertical(GUILayout.Width(thumbnailSize));
 
@@ -154,9 +149,9 @@ public class ZoneTypeEditor : UnityEditor.Editor
             else
                 EditorGUI.DrawRect(rect, new Color(0.18f, 0.18f, 0.18f));
 
-            string label = prefab != null ? prefab.name : "(None)";
+            string label = prefab != null ? prefab.name : kit != null ? kit.name + " (modulare)" : "(None)";
             EditorGUILayout.LabelField(label, EditorStyles.centeredGreyMiniLabel, GUILayout.Width(thumbnailSize));
-            EditorGUILayout.LabelField((probability * 100f).ToString("0") + "%", EditorStyles.centeredGreyMiniLabel, GUILayout.Width(thumbnailSize));
+            EditorGUILayout.LabelField("peso " + probability.ToString("0.##"), EditorStyles.centeredGreyMiniLabel, GUILayout.Width(thumbnailSize));
 
             EditorGUILayout.EndVertical();
 

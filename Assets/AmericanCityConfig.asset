@@ -14,19 +14,38 @@ MonoBehaviour:
   m_EditorClassIdentifier: BSCCityBuilder.Runtime::BSCCityBuilder.Config.AmericanCityConfig
   configId: bda6edd1bc3e426a95775e41ce924f2e
   centerWorldPosition: {x: 0, y: 0, z: 0}
-  maxGenerationRadius: 1500
-  majorGridSpacing: 500
-  localStreetSpacing: 100
-  localStreetMaxRadius: 1500
-  blockSizeVariation: 0.08
+  maxGenerationRadius: 1200
+  roadLayout: 0
+  growthTuning:
+    highwaySegmentLength: 120
+    highwayMaxTurnDegrees: 10
+    majorBranchProbability: 0.8
+    majorMaxTurnDegrees: 6
+    localBranchProbability: 0.85
+    minLocalDensity: 0.08
+    localAngleJitterDegrees: 2
+    minIntersectionAngleDegrees: 30
+    minParallelSpacing: 0.45
+    removeDeadEnds: 1
+    maxSegments: 6000
+  majorGridSpacing: 480
+  majorGridSpacingZ: 535
+  gridRotationDegrees: 0
+  localStreetSpacing: 160
+  localStreetSpacingZ: 107
+  localStreetMaxRadius: 1200
+  blockSizeVariation: 0.03
+  centerStreetSpacingScale: 1
+  edgeStreetSpacingScale: 1
+  localStreetContinuity: 1
   randomSeed: 42
-  highwayCount: 2
+  highwayCount: 0
   mergeThreshold: 3
-  snapRadius: 12
-  alleyEnabled: 1
-  alleyProfile: {fileID: 11400000, guid: 9870cab19feef2e4e9cc7d80bd337b7b, type: 2}
+  snapRadius: 8
+  alleyEnabled: 0
+  alleyProfile: {fileID: 11400000, guid: 42f59bf47d0ea9447ac4f459987553d8, type: 2}
   alleyPositionFraction: 0.5
-  alleyMaxRadius: 1500
+  alleyMaxRadius: 0
   zoneRings:
   - label: CBD (Downtown)
     maxRadiusPercent: 15
@@ -43,6 +62,20 @@ MonoBehaviour:
   - label: Exurbs
     maxRadiusPercent: 100
     zoneType: {fileID: 11400000, guid: 741f23c696a3ab34d96fa079b8c96ee1, type: 2}
-  highwayProfile: {fileID: 11400000, guid: f4358a56057e55e4ba1aa95e2dce82fb, type: 2}
-  majorGridProfile: {fileID: 11400000, guid: c5ee0e2a7b9cfc0418ee5607abcea65d, type: 2}
-  localStreetProfile: {fileID: 11400000, guid: 9fdc6f43ad182df498bc9961fcbd375d, type: 2}
+  highwayProfile: {fileID: 11400000, guid: 03491578de9546445932ee48faacbe5d, type: 2}
+  majorGridProfile: {fileID: 11400000, guid: c44e8ec41114f2f43b919ff542a5fd75, type: 2}
+  localStreetProfile: {fileID: 11400000, guid: 7c51d288e2d21f5409346faa2ef71989, type: 2}
+  localAvenueProfile: {fileID: 11400000, guid: c44e8ec41114f2f43b919ff542a5fd75, type: 2}
+  zoningNoisePercent: 5
+  arterialZoningPullPercent: 8
+  zoningPoles: []
+  arterialZone: {fileID: 0}
+  arterialZoneMinInfluence: 0.75
+  arterialZoneMaxRadiusPercent: 70
+  parkZone: {fileID: 0}
+  parkBlockShare: 0.05
+  parkMinBlockArea: 2000
+  parkMaxBlockArea: 0
+  zoningSmoothingIterations: 1
+  zoningSmoothingThreshold: 0.6
+  zoneConflictRules: []

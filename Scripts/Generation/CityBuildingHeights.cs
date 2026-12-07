@@ -127,6 +127,9 @@ public sealed class CityHeightEvaluator
 
         lot.targetHeight = CityBuildingHeights.ComputeTarget(
             data, zone, seed, lot.buildingCenter, RoadWidthNear(front), area);
+        if (lot.IsModular)
+            lot.targetHeight = Mathf.Min(lot.targetHeight,
+                ModularBuildingPlanner.MaxHeightFor(lot.modularKit, lot.modularFrontModules, lot.modularDepthModules));
         CityBuilderPrefab meta = lot.assignedPrefab != null ? lot.assignedPrefab.GetComponent<CityBuilderPrefab>() : null;
         float prefabHeight = meta != null ? meta.GetBuildingHeight() : 0f;
         lot.buildingHeight = prefabHeight > 0f ? prefabHeight : lot.targetHeight;

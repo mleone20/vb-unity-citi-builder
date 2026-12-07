@@ -63,7 +63,7 @@ public class ZoneRing
 /// Usa una lista libera di ZoneRing per definire le fasce zonali per distanza:
 /// aggiungi, rimuovi o modifica i ring senza limiti predefiniti.
 /// </summary>
-[CreateAssetMenu(fileName = "AmericanCityConfig", menuName = "City Builder/American City Config")]
+[CreateAssetMenu(fileName = "AmericanCityConfig", menuName = "City Builder/Avanzate/American City Config")]
 public class AmericanCityConfig : CityConfig
 {
     public override string DisplayName => "American City";
@@ -98,6 +98,16 @@ public class AmericanCityConfig : CityConfig
     [Tooltip("Rotazione globale della trama urbana. Evita che ogni città sia allineata agli assi mondo.")]
     [Range(-180f, 180f)]
     public float gridRotationDegrees = 0f;
+
+    [Tooltip("Solo celle chiuse: la griglia principale e le strade locali usano solo le celle con tutti e quattro gli angoli " +
+             "dentro il raggio. Il bordo della città è un anello chiuso, senza strade che finiscono nel vuoto. " +
+             "Spento: tutti i nodi dentro il raggio, anche se le celle di bordo restano aperte.")]
+    public bool onlyClosedCells = true;
+
+    [Tooltip("Solo griglia. Toglie i tratti a fondo cieco (di solito al bordo della città, con le celle aperte): " +
+             "non delimitano nessun isolato e resterebbero strade nel vuoto, con traffico e arredo. " +
+             "Ripete finché non ne restano; le autostrade non vengono toccate.")]
+    public bool removeDeadEndStreets = true;
 
     [Tooltip("Spaziatura strade locali all'interno di ogni cella della griglia principale, in metri, lungo l'asse X locale (distanza tra le strade parallele a Z).")]
     [Min(20f)]

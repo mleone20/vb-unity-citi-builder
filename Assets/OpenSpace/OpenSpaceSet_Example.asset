@@ -1,0 +1,252 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 11c4089d9b5684c4b80f8055a165c16a, type: 3}
+  m_Name: OpenSpaceSet_Example
+  m_EditorClassIdentifier: BSCCityBuilder.Runtime::BSCCityBuilder.Core.OpenSpaceSet
+  seed: 1
+  styles:
+  - name: Parco
+    enabled: 1
+    typeIds:
+    - park
+    - park
+    minArea: 0
+    groundMaterial: {fileID: 2100000, guid: b66ffe45ca1f2fc4e9be7635186708f9, type: 2}
+    groundHeight: 0.06
+    uvScale: 6
+    pathLayout: 3
+    pathMaterial: {fileID: 2100000, guid: 193c67b1229f57946890205dc2b89848, type: 2}
+    pathWidth: 3.5
+    pathMinArea: 1500
+    centerpieces:
+    - {fileID: 119282079461705485, guid: d1362f3f2e7f9c546803cf7844b0e2ea, type: 3}
+    plazaRadius: 9
+    centerpieceMinArea: 3500
+    borderPrefabs:
+    - {fileID: 7278921964929048659, guid: f626248cd312896418c7a815b1623286, type: 3}
+    borderSpacing: 2.4
+    borderInset: 0.8
+    borderGateMargin: 1
+    scatter:
+    - name: Panchine
+      enabled: 1
+      prefabs:
+      - {fileID: 5673035348793477105, guid: 19c84ccf401a94b47b38eb6dad13b7a6, type: 3}
+      placement: 1
+      density: 5
+      spacing: 16
+      pathOffset: 0.6
+      minSpacing: 2
+      edgeClearance: 2
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 0.8
+      scaleRange: {x: 1, y: 1}
+      randomYaw: 0
+    - name: Lampioni
+      enabled: 1
+      prefabs:
+      - {fileID: 2558669527925309326, guid: a4f99a30be3a5294f927c57e2871bd04, type: 3}
+      placement: 1
+      density: 5
+      spacing: 28
+      pathOffset: 0.3
+      minSpacing: 1.5
+      edgeClearance: 2
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 1
+      scaleRange: {x: 1, y: 1}
+      randomYaw: 0
+    - name: Cestini
+      enabled: 1
+      prefabs:
+      - {fileID: 4041832475590083140, guid: 2b075cf7773c69949aeb8abc14955f2a, type: 3}
+      placement: 1
+      density: 5
+      spacing: 40
+      pathOffset: 0.5
+      minSpacing: 1.5
+      edgeClearance: 2
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 0.6
+      scaleRange: {x: 1, y: 1}
+      randomYaw: 0
+    - name: Alberi
+      enabled: 1
+      prefabs:
+      - {fileID: 2698585323785421580, guid: 4e68164dfb99a0f4f8c85c286a8fb213, type: 3}
+      placement: 0
+      density: 7
+      spacing: 15
+      pathOffset: 0.8
+      minSpacing: 7
+      edgeClearance: 3
+      pathClearance: 2.5
+      obstacleClearance: 1.5
+      probability: 1
+      scaleRange: {x: 0.8, y: 1.35}
+      randomYaw: 180
+    - name: Cespugli
+      enabled: 1
+      prefabs:
+      - {fileID: 5415626635367212879, guid: e6b1568cf42e8a14db371d848ea9239d, type: 3}
+      placement: 0
+      density: 8
+      spacing: 15
+      pathOffset: 0.8
+      minSpacing: 2.5
+      edgeClearance: 1.8
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 1
+      scaleRange: {x: 0.7, y: 1.3}
+      randomYaw: 180
+  - name: Cortile
+    enabled: 1
+    typeIds:
+    - park
+    - courtyard
+    minArea: 0
+    groundMaterial: {fileID: 2100000, guid: b66ffe45ca1f2fc4e9be7635186708f9, type: 2}
+    groundHeight: 0.06
+    uvScale: 6
+    pathLayout: 1
+    pathMaterial: {fileID: 2100000, guid: 9d9ba084df2de0f4687f0e32685adc51, type: 2}
+    pathWidth: 2
+    pathMinArea: 600
+    centerpieces: []
+    plazaRadius: 8
+    centerpieceMinArea: 3000
+    borderPrefabs: []
+    borderSpacing: 3
+    borderInset: 0.6
+    borderGateMargin: 1
+    scatter:
+    - name: Panchine
+      enabled: 1
+      prefabs:
+      - {fileID: 5673035348793477105, guid: 19c84ccf401a94b47b38eb6dad13b7a6, type: 3}
+      placement: 1
+      density: 5
+      spacing: 12
+      pathOffset: 0.5
+      minSpacing: 2
+      edgeClearance: 2
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 0.7
+      scaleRange: {x: 1, y: 1}
+      randomYaw: 0
+    - name: Alberi
+      enabled: 1
+      prefabs:
+      - {fileID: 2698585323785421580, guid: 4e68164dfb99a0f4f8c85c286a8fb213, type: 3}
+      placement: 0
+      density: 4
+      spacing: 15
+      pathOffset: 0.8
+      minSpacing: 7
+      edgeClearance: 3.5
+      pathClearance: 2
+      obstacleClearance: 1.5
+      probability: 1
+      scaleRange: {x: 0.7, y: 1.1}
+      randomYaw: 180
+    - name: Cespugli
+      enabled: 1
+      prefabs:
+      - {fileID: 5415626635367212879, guid: e6b1568cf42e8a14db371d848ea9239d, type: 3}
+      placement: 0
+      density: 5
+      spacing: 15
+      pathOffset: 0.8
+      minSpacing: 2.5
+      edgeClearance: 1.5
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 1
+      scaleRange: {x: 1, y: 1}
+      randomYaw: 180
+  - name: Lotto libero
+    enabled: 1
+    typeIds:
+    - park
+    - vacant
+    minArea: 0
+    groundMaterial: {fileID: 2100000, guid: 9292f9092533e4544b09cc09bf10c0df, type: 2}
+    groundHeight: 0.05
+    uvScale: 6
+    pathLayout: 0
+    pathMaterial: {fileID: 0}
+    pathWidth: 3
+    pathMinArea: 1500
+    centerpieces: []
+    plazaRadius: 8
+    centerpieceMinArea: 3000
+    borderPrefabs: []
+    borderSpacing: 3
+    borderInset: 0.6
+    borderGateMargin: 1
+    scatter:
+    - name: Cespugli
+      enabled: 1
+      prefabs:
+      - {fileID: 5415626635367212879, guid: e6b1568cf42e8a14db371d848ea9239d, type: 3}
+      placement: 0
+      density: 3
+      spacing: 15
+      pathOffset: 0.8
+      minSpacing: 3
+      edgeClearance: 1
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 1
+      scaleRange: {x: 0.6, y: 1.2}
+      randomYaw: 180
+    - name: Alberi
+      enabled: 1
+      prefabs:
+      - {fileID: 2698585323785421580, guid: 4e68164dfb99a0f4f8c85c286a8fb213, type: 3}
+      placement: 0
+      density: 1
+      spacing: 15
+      pathOffset: 0.8
+      minSpacing: 8
+      edgeClearance: 2.5
+      pathClearance: 1
+      obstacleClearance: 1.5
+      probability: 0.7
+      scaleRange: {x: 0.7, y: 1.2}
+      randomYaw: 180
+  - name: Suolo isolato
+    enabled: 1
+    typeIds:
+    - park
+    - block
+    minArea: 0
+    groundMaterial: {fileID: 2100000, guid: 9d9ba084df2de0f4687f0e32685adc51, type: 2}
+    groundHeight: 0.03
+    uvScale: 4
+    pathLayout: 0
+    pathMaterial: {fileID: 0}
+    pathWidth: 3
+    pathMinArea: 1500
+    centerpieces: []
+    plazaRadius: 8
+    centerpieceMinArea: 3000
+    borderPrefabs: []
+    borderSpacing: 3
+    borderInset: 0.6
+    borderGateMargin: 1
+    scatter: []

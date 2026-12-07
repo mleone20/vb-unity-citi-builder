@@ -4,7 +4,7 @@ using BSCCityBuilder.Plugins;
 
 namespace BSCCityBuilder.Core
 {
-[CreateAssetMenu(fileName = "BlockLayoutProfile", menuName = "City Builder/Block Layout Profile")]
+[CreateAssetMenu(fileName = "BlockLayoutProfile", menuName = "City Builder/Avanzate/Block Layout Profile")]
 public class BlockLayoutProfile : ScriptableObject
 {
     [TextArea] public string description;

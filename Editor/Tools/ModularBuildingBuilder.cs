@@ -58,6 +58,7 @@ public static class ModularBuildingBuilder
         if (lot == null || !lot.IsModular) return null;
         ModularBuildingKit kit = lot.modularKit;
         float target = lot.targetHeight > 0f ? lot.targetHeight : lot.buildingHeight;
+        target = Mathf.Min(target, ModularBuildingPlanner.MaxHeightFor(kit, lot.modularFrontModules, lot.modularDepthModules));
         int seed = SeedFor(lot);
         int styleIndex = ModularBuildingPlanner.PickStyle(kit.styles, target, seed);
         if (styleIndex < 0) return null;
@@ -138,6 +139,7 @@ public static class ModularBuildingBuilder
                 instance.transform.localPosition = placement.localPosition;
                 instance.transform.localRotation = pieceRotation;
                 instance.transform.localScale = prefab.transform.localScale;
+                CityGeneratedUndo.RecordPrefabInstance(instance);
             }
             session.stats.pieces++;
         }

@@ -6,7 +6,7 @@ using BSCCityBuilder.Generation;
 
 namespace BSCCityBuilder.Plugins
 {
-[CreateAssetMenu(fileName = "RandomScatterCityConfig", menuName = "CityBuilder/Random Scatter Config", order = 203)]
+[CreateAssetMenu(fileName = "RandomScatterCityConfig", menuName = "City Builder/Avanzate/Random Scatter Config", order = 203)]
 public class RandomScatterCityConfig : CityConfig
 {
     public override string DisplayName => "Random Scatter City";

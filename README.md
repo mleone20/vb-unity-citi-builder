@@ -6,6 +6,93 @@ Compatibile con **Unity 6000.4.0f1** e **HDRP**.
 
 ---
 
+## Primi passi in 3 mosse
+
+Tutto parte da **Tools → City Builder → City Builder**: una sola finestra con tre schede (Città, Stile, Avanzate).
+
+1. **Crea la città.** Nella scheda *Città*, con la scena senza città, scegli un nome e uno stile
+   (*Nuovo stile: Americana (esempio)* crea uno stile completo con prefab segnaposto) e premi **Crea città**.
+   Vengono creati l'oggetto della città nella scena, i suoi dati in `Assets/Cities/Data/<Nome>/` e, se serve,
+   lo stile in `Assets/Cities/Styles/<Nome>/`.
+2. **Disegna o genera le strade.** In *Disegna le strade* clicca un tipo di strada (i colori sono quelli della
+   Scene View) e clicca nella Scene View; con Shift tracci una strada continua, *Collega* unisce due punti,
+   *Seleziona* sposta e modifica. Con una strada selezionata, cliccare un tipo la converte. In alternativa apri
+   *Genera con un plugin procedurale*, scegli il generatore e premi **Genera**.
+3. **Costruisci.** Premi **Costruisci città**: incroci → strade → isolati → zone → lotti → edifici → parchi →
+   arredo → traffico. Le fasi si possono escludere con i pulsanti sopra (per esempio *Zone*, se le zone le
+   dipingi a mano). *Aggiorna strade mentre disegno* rigenera le sole mesh stradali dopo ogni modifica.
+
+### Lo stile della città
+
+Lo **stile** (`CityStyle`) è l'unico asset da preparare: decide l'aspetto e le regole, le strade disegnate o
+generate stanno nei dati della città. Ogni stile vive in una cartella con le sue copie di tipi di strada
+(`Strade/`), zone (`Zone/`) e set di dettaglio (`Dettagli/`), quindi modificarne uno non tocca gli altri;
+prefab, materiali e mesh restano condivisi. La scheda *Stile* mostra tutto in una pagina:
+
+| Sezione | Contenuto |
+|---|---|
+| **Problemi** | Cosa impedisce di costruire bene (strada senza materiali, zona senza edifici, fasce senza zona…) con il pulsante per correggerlo |
+| **Tipi di strada** | Sezione stradale con schema in scala (corsie, sosta, bici, spartitraffico, marciapiedi), segnaletica e materiali; tipo predefinito; quali tipi usano i generatori per autostrade, strade principali, locali e vicoli |
+| **Zone** | Colore, altezza tipica ed edifici di ogni zona: prefab, kit modulare o spazio aperto (parco) |
+| **Regole delle zone** | Fasce dal centro al bordo, zona delle arterie, quota di parchi, smussatura e conflitti di vicinato. Valgono per le città disegnate (centro = baricentro della rete) e per quelle generate |
+| **Arredo, parchi e traffico** | I tre set, modificabili sul posto; *Crea esempio* ne prepara uno con prefab segnaposto |
+
+- **Nuovo preset:** *Duplica* copia lo stile con tutti i suoi asset in una nuova cartella; *Nuovo* parte da un modello.
+- **Cambiare stile** a una città (*Stile in uso*) non tocca le strade: ricostruisci per vedere il risultato.
+- **Città create prima degli stili:** la scheda *Città* propone **Converti in stile**, che raccoglie palette,
+  set del City Manager e regole della configurazione americana in uno stile senza copiare gli asset, così
+  strade e isolati esistenti restano collegati.
+- Gli isolati **bloccati** (pannello del blocco negli strumenti avanzati) mantengono zona e lotti scelti a mano.
+
+### La tavolozza: i prefab dello stile
+
+**Tools → City Builder → Tavolozza dello stile** (oppure *Apri la tavolozza* nella scheda *Stile* o
+nell'Inspector dello stile) mostra i prefab dello stile come in un visualizzatore di asset:
+
+- **A sinistra le categorie** — *Edifici*, *Arredo*, *Parchi*, *Traffico* — e i loro gruppi: le zone, le regole
+  di arredo (Lampioni, Alberi, Semafori…), gli oggetti di ogni tipo di parco (più *Al centro* e *Bordo*),
+  i veicoli in marcia, in sosta e gli autobus.
+- **A destra le miniature.** Trascina prefab o cartelle dalla finestra Project su un gruppo per aggiungerli, su
+  *+ Trascina qui* in fondo per creare un nuovo gruppo (una cartella dà il suo nome alla nuova zona). Trascinati
+  su una **categoria** nella barra laterale, i prefab vengono smistati dal nome (lamp → Lampioni, tree → Alberi,
+  bus → Autobus; le auto vanno sia in marcia sia in sosta), quelli non riconosciuti finiscono in un nuovo gruppo.
+- Trascina una miniatura su un altro gruppo per spostarla (o clic destro → *Sposta in*); × o Canc la toglie
+  dal gruppo (il prefab resta nel progetto); doppio clic apre il prefab.
+- **Impostazioni** di ogni gruppo: nome, colore e altezza della zona (*Misura* usa l'altezza mediana degli
+  edifici), dove e ogni quanti metri va l'arredo, densità dei parchi, quantità e lunghezza dei veicoli;
+  *Altre impostazioni…* apre il set completo nell'Inspector.
+- Gli **edifici** senza `CityBuilderPrefab` diventano varianti nella cartella dello stile con il componente
+  aggiunto (fronte verso −Z); gli originali non cambiano. Quando una zona riceve i primi edifici ne prende
+  l'altezza tipica; una zona nuova si aggiunge alle fasce dal centro con *Aggiungi in fondo*.
+- I **segnaposto di esempio** del City Builder (cubi, sagome e il kit modulare di esempio) hanno l'etichetta
+  *SEGNAPOSTO*. In cima alla categoria, *Togli N segnaposto* li toglie dai gruppi che hanno già prefab veri;
+  la scheda *Stile* li elenca tra i problemi.
+- Se uno stile non ha ancora arredo, parchi o traffico, *Crea dall'esempio* prepara regole già regolate con
+  prefab segnaposto da sostituire. Se un set è fuori dalla cartella dello stile (condiviso con altri stili)
+  la tavolozza lo segnala e *Copia nello stile* lo rende indipendente.
+
+### Importare in blocco gli edifici del progetto
+
+*Importa edifici…* (barra della tavolozza, o il pulsante nella categoria *Edifici*) cerca nel progetto, o in una
+cartella, i prefab con `CityBuilderPrefab` e apre un'anteprima prima di cambiare qualcosa:
+
+- Gli edifici sono raggruppati per **zona proposta**. Valgono i *Zone Type Tags* del componente, anche più di uno
+  per edificio. Il nome del tag si confronta con le zone dello stile, anche tra italiano e inglese
+  (Center/Centro/Downtown/CBD, Commercial/Commerciale…). Un tag senza zona propone una **zona nuova** con quel
+  nome; un edificio senza tag va nella zona con l'altezza tipica più vicina.
+- Per ogni gruppo, dal menu scegli la destinazione: la nuova zona (con il nome modificabile), una zona
+  esistente, oppure *Non importare*. Togli la spunta (clic sulla miniatura) a ciò che non vuoi; clic destro →
+  *Sposta in* / *Aggiungi anche a* un altro gruppo; doppio clic mostra il prefab nel Project.
+- Gli edifici già presenti nella zona sono nascosti (o mostrati come *già nella zona*); i segnaposto di esempio
+  del City Builder sono esclusi.
+- **Importa** aggiunge gli edifici selezionati: le nuove zone prendono l'altezza mediana dei loro edifici e,
+  se attivo, diventano fasce esterne delle regole dal centro. **Annulla** chiude senza modifiche.
+
+Nel menu *Create* resta solo **City Builder → Stile città**; gli altri tipi di asset e le finestre storiche
+sono in *City Builder → Avanzate* (menu *Create*) e in **Tools → City Builder → Avanzate**.
+
+---
+
 ## Funzionalità principali
 
 - **Rete stradale procedurale** — trama americana ruotabile, densità adattiva, super-isolati, radiali e curve di Bézier
@@ -350,16 +437,26 @@ Riusa alberi, panchine, lampioni e cestini dell'arredo di esempio.
 
 ### Edifici modulari
 
-Un **Modular Building Kit** (*Create → City Builder → Modular Building Kit*) compone gli edifici
-impilando moduli su una griglia regolare invece di usare prefab interi. Si assegna al campo
-**Modular Kit** di uno ZoneType.
+Un **Modular Building Kit** (*Create → City Builder → Avanzate → Modular Building Kit*) compone gli
+edifici impilando moduli su una griglia regolare invece di usare prefab interi. Per la città è **un
+edificio come gli altri**: nella tavolozza dello stile si trascina tra gli edifici di una zona, accanto ai
+prefab (la miniatura ha la fascia *MODULARE*; doppio clic apre il kit nell'Inspector). Kit e prefab hanno ognuno un
+**peso** (sotto la miniatura; selezionala per cambiarlo, o clic destro → *Peso*): ogni lotto sceglie tra
+gli edifici della zona che ci stanno in proporzione al peso, quindi un kit con peso 10 vale quanto dieci
+prefab con peso 1. Se nessun prefab entra nella particella, il lotto usa un kit. Le impostazioni della zona
+mostrano la quota di lotti modulari che ne risulta. Nelle impostazioni della zona,
+*+ Kit modulare di esempio* ne aggiunge uno con moduli segnaposto. Le zone che usavano il vecchio campo
+*Modular Kit* e la vecchia *quota modulare* vengono convertite da sole: il kit diventa una voce della lista
+degli edifici, con il peso che dà la stessa quota (al massimo 100: una quota del 100% diventa peso 100).
 
 - **Griglia**: larghezza del modulo (es. 4 m), altezza del piano terra e dell'interpiano.
+- **Proporzioni**: `maxSlenderness` (predefinito 7) limita l'altezza a N volte il lato corto
+  dell'impronta, così i lotti stretti non diventano torri ad ago; 0 = nessun limite.
 - **Lotti**: moduli minimi e massimi sul fronte e in profondità. Una zona con kit e senza Block Layout
   Profile usa la suddivisione catastale con particelle dimensionate sul kit. Ogni lotto è il rettangolo
   più grande, in moduli interi, che entra nella particella. Con un profilo di layout, il kit viene usato
-  dall'operazione di suddivisione. Se la zona ha anche prefab interi, `modularShare` decide la quota di
-  lotti modulari; gli altri lotti ricevono un prefab.
+  dall'operazione di suddivisione. Se la zona ha anche prefab interi, la scelta tra kit e prefab
+  segue i pesi.
 - **Stili**: ognuno ha un intervallo di altezze, un numero minimo e massimo di piani e i suoi pezzi:
   - piano terra (vetrine, lobby) e ingresso, al centro del fronte su strada;
   - facciata: un modulo principale per edificio, più una variazione per colonna;
@@ -404,7 +501,8 @@ Da codice: `config.ResetToManhattanDefaults()` imposta solo i numeri, senza tocc
 
 ## Strumenti Editor
 
-Aprire la finestra principale: **Window → BSC City Builder**
+Finestra principale: **Tools → City Builder → City Builder** (vedi *Primi passi*). Gli strumenti di dettaglio
+sono nella finestra completa: **Tools → City Builder → Avanzate → Strumenti completi**, con queste schede:
 
 | Tab | Funzione |
 |---|---|
@@ -477,7 +575,7 @@ Il sistema integra un client LLM locale per classificare automaticamente i prefa
 **Prerequisiti**: un server OpenAI-compatibile (LM Studio, Ollama, …) con un modello vision. L'URL predefinito è `http://localhost:11434`; un server remoto si imposta in **LLM Client Settings** (salvato in EditorPrefs).
 
 **Workflow**:
-1. Aprire **Window → BSC City Builder AI → Bulk Classifier**
+1. Aprire **Tools → City Builder → Avanzate → LLM Bulk Classifier**
 2. Selezionare i prefab da classificare
 3. Il sistema cattura uno screenshot del prefab, costruisce un prompt con i `ZoneType` disponibili e invia al modello
 4. La risposta JSON (`{ "description": "...", "zoneTypeDisplayNames": [...] }`) viene salvata nei campi `description` e `zoneTypeTags` del componente `CityBuilderPrefab`

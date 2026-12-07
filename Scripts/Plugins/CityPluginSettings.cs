@@ -6,7 +6,7 @@ using BSCCityBuilder.Generation;
 
 namespace BSCCityBuilder.Plugins
 {
-[CreateAssetMenu(fileName = "CityPluginSettings", menuName = "City Builder/Plugin Settings")]
+[CreateAssetMenu(fileName = "CityPluginSettings", menuName = "City Builder/Avanzate/Plugin Settings")]
 public class CityPluginSettings : ScriptableObject
 {
     [System.Serializable]

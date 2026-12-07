@@ -17,7 +17,6 @@ namespace BSCCityBuilder.Editor.Roads
 public static class OpenSpaceHost
 {
     public const string OutputRootName = "Generated Open Space";
-    private const int MaxVerticesPerMesh = 250000;
 
     public sealed class Result
     {
@@ -41,7 +40,12 @@ public static class OpenSpaceHost
     }
 
     /// <summary>Aree aperte della città: aree tipizzate dei blocchi e, se uno stile lo chiede, il suolo degli isolati.</summary>
-    public static List<OpenSpaceArea> CollectAreas(CityData data, OpenSpaceSet set)
+    /// <param name="blockGround">
+    /// Suolo degli isolati generato con le strade: gli isolati che lo ricevono non hanno un secondo suolo
+    /// 'block', e le aree al loro interno (cortili, lotti liberi) stanno sopra di esso.
+    /// </param>
+    public static List<OpenSpaceArea> CollectAreas(CityData data, OpenSpaceSet set,
+        CityBlockGroundSettings blockGround = null)
     {
         var areas = new List<OpenSpaceArea>();
         if (data == null || set == null) return areas;
@@ -62,6 +66,9 @@ public static class OpenSpaceHost
             Vector2Int key = block.GetStableKey();
             int blockSeed = key.x * 73856093 ^ key.y * 19349663;
             lotsByBlock.TryGetValue(block.id, out List<List<Vector2>> lots);
+            bool filled = BlockGroundBuilder.Fills(blockGround, block);
+            // Tutto l'isolato segue lo stesso piano inclinato di lotti, edifici e terreno spianato.
+            CityBlockPlane plane = filled ? BlockGroundBuilder.GroundPlane(blockGround, block) : CityBlockPlane.ForBlock(block);
 
             var typed = new List<List<Vector2>>();
             if (block.generatedLayoutAreas != null)
@@ -76,7 +83,8 @@ public static class OpenSpaceHost
                     {
                         typeId = layoutArea.typeId,
                         polygon = polygon,
-                        y = AverageY(layoutArea.vertices),
+                        y = plane.y,
+                        plane = plane,
                         seed = blockSeed * 31 + i,
                         obstacles = lots != null ? new List<List<Vector2>>(lots) : new List<List<Vector2>>()
                     });
@@ -92,10 +100,12 @@ public static class OpenSpaceHost
                 areas.Add(new OpenSpaceArea
                 {
                     typeId = OpenSpaceStyle.BlockTypeId,
-                    polygon = CityPolygon2D.ToXZ(block.buildableVertices),
-                    y = AverageY(block.buildableVertices),
+                    polygon = BlockGroundPolygon(data, block),
+                    y = plane.y,
+                    plane = plane,
                     seed = blockSeed,
-                    obstacles = obstacles
+                    obstacles = obstacles,
+                    skipGround = filled
                 });
             }
         }
@@ -118,7 +128,7 @@ public static class OpenSpaceHost
             return result;
         }
 
-        List<OpenSpaceArea> areas = CollectAreas(data, set);
+        List<OpenSpaceArea> areas = CollectAreas(data, set, BlockGroundBuilder.SettingsFor(manager));
         OpenSpacePlan plan = OpenSpacePlanner.Plan(areas, set.styles, set.seed);
         result.areas = plan.areasFilled;
         result.areasWithoutStyle = plan.areasWithoutStyle;
@@ -128,7 +138,7 @@ public static class OpenSpaceHost
         Clear(manager);
         var root = new GameObject(OutputRootName);
         root.transform.SetParent(manager.transform, false);
-        Undo.RegisterCreatedObjectUndo(root, "Generate Open Space");
+        CityGeneratedUndo.RegisterCreated(root, "Generate Open Space");
 
         BuildSurfaces(plan, set, root.transform, result);
         BuildItems(plan, set, root.transform, result);
@@ -155,54 +165,21 @@ public static class OpenSpaceHost
 
         var surfaces = new GameObject("Suolo");
         surfaces.transform.SetParent(root, false);
+        // A celle, come strade e suolo degli isolati: culling, e ogni pezzo sta in una cella di streaming.
         foreach (KeyValuePair<Material, List<OpenSpaceSurface>> group in groups)
         {
             float uvScale = uvScales[group.Key];
-            var vertices = new List<Vector3>();
+            var builder = new CellMeshBuilder();
             var uvs = new List<Vector2>();
-            var triangles = new List<int>();
-            int chunk = 0;
             foreach (OpenSpaceSurface surface in group.Value)
             {
-                if (vertices.Count > 0 && vertices.Count + surface.vertices.Count > MaxVerticesPerMesh)
-                {
-                    Emit(surfaces.transform, group.Key, chunk++, vertices, uvs, triangles, result);
-                    vertices.Clear(); uvs.Clear(); triangles.Clear();
-                }
-                int offset = vertices.Count;
-                foreach (Vector3 v in surface.vertices)
-                {
-                    vertices.Add(v);
-                    uvs.Add(new Vector2(v.x, v.z) / uvScale);
-                }
-                foreach (int t in surface.triangles) triangles.Add(offset + t);
+                uvs.Clear();
+                foreach (Vector3 v in surface.vertices) uvs.Add(new Vector2(v.x, v.z) / uvScale);
+                builder.Add(surface.vertices, uvs, surface.triangles);
             }
-            if (vertices.Count > 0) Emit(surfaces.transform, group.Key, chunk, vertices, uvs, triangles, result);
+            result.meshes += builder.Emit("OpenSpace_" + group.Key.name, group.Key, surfaces.transform, true,
+                "Generate Open Space", true);
         }
-    }
-
-    private static void Emit(Transform parent, Material material, int chunk,
-        List<Vector3> vertices, List<Vector2> uvs, List<int> triangles, Result result)
-    {
-        var mesh = new Mesh
-        {
-            name = "OpenSpace_" + material.name + "_" + chunk,
-            indexFormat = vertices.Count > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16
-        };
-        mesh.SetVertices(vertices);
-        mesh.SetUVs(0, uvs);
-        mesh.SetTriangles(triangles, 0);
-        var normals = new Vector3[vertices.Count];
-        for (int i = 0; i < normals.Length; i++) normals[i] = Vector3.up;
-        mesh.normals = normals;
-        mesh.RecalculateTangents();
-        mesh.RecalculateBounds();
-
-        var go = new GameObject(material.name + (chunk > 0 ? " " + chunk : ""));
-        go.transform.SetParent(parent, false);
-        go.AddComponent<MeshFilter>().sharedMesh = mesh;
-        go.AddComponent<MeshRenderer>().sharedMaterial = material;
-        result.meshes++;
     }
 
     private static void BuildItems(OpenSpacePlan plan, OpenSpaceSet set, Transform root, Result result)
@@ -257,6 +234,7 @@ public static class OpenSpaceHost
             spawned.transform.SetPositionAndRotation(item.position,
                 Quaternion.Euler(0f, item.yaw, 0f) * prefab.transform.rotation);
             spawned.transform.localScale = prefab.transform.localScale * item.scale;
+            CityGeneratedUndo.RecordPrefabInstance(spawned);
             result.items++;
         }
     }
@@ -266,11 +244,24 @@ public static class OpenSpaceHost
         return string.IsNullOrWhiteSpace(style.name) ? "Stile " + index : style.name;
     }
 
-    private static float AverageY(List<Vector3> points)
+    /// <summary>Sovrapposizione (m) del suolo dell'isolato sotto il marciapiede: nessuna fessura visibile.</summary>
+    public const float BlockGroundSidewalkOverlap = 0.15f;
+
+    /// <summary>
+    /// Suolo dell'isolato: arriva fino al marciapiede (senza il margine di sicurezza dei lotti) e ci passa
+    /// un poco sotto. Ricade sull'area edificabile se il poligono non è calcolabile.
+    /// </summary>
+    public static List<Vector2> BlockGroundPolygon(CityData data, CityBlock block)
     {
-        float sum = 0f;
-        foreach (Vector3 p in points) sum += p.y;
-        return points.Count > 0 ? sum / points.Count : 0f;
+        if (block.vertices != null && block.vertices.Count >= 3)
+        {
+            float[] clearances = CityLotGenerator.GetEdgeRoadClearances(data, block.vertices, 0f);
+            for (int i = 0; i < clearances.Length; i++)
+                clearances[i] = Mathf.Max(0f, clearances[i] - BlockGroundSidewalkOverlap);
+            List<Vector3> ground = CityBlockInset.Inset(block.vertices, clearances);
+            if (ground != null && ground.Count >= 3) return CityPolygon2D.ToXZ(ground);
+        }
+        return CityPolygon2D.ToXZ(block.buildableVertices);
     }
 
     public static bool Clear(CityManager manager)
@@ -278,7 +269,7 @@ public static class OpenSpaceHost
         if (manager == null) return false;
         Transform existing = manager.transform.Find(OutputRootName);
         if (existing == null) return false;
-        Undo.DestroyObjectImmediate(existing.gameObject);
+        CityGeneratedUndo.Destroy(existing.gameObject);
         return true;
     }
 }

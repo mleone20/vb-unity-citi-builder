@@ -152,7 +152,10 @@ public sealed class ZoningPipelineStep : CityPipelineStepBase
     {
         IZoningAssignmentPlugin plugin = factory != null ? factory() : null;
         if (plugin == null) return Warning("Nessun plugin Zoning attivo.");
-        return plugin.AssignZoning(context);
+        CityGenerationReport report = plugin.AssignZoning(context);
+        // Il suolo degli isolati segue isolati e zone (gli isolati-parco ne restano senza).
+        BSCCityBuilder.Editor.Roads.BlockGroundBuilder.Rebuild(context.manager, null);
+        return report;
     }
 }
 

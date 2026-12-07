@@ -1,0 +1,39 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7c3466ed179c20540b85eb441537590a, type: 3}
+  m_Name: Alley
+  m_EditorClassIdentifier: BSCCityBuilder.Runtime::BSCCityBuilder.Core.RoadProfile
+  displayName: Alley
+  hierarchyLevel: 0
+  roadWidth: 4.5
+  debugColor: {r: 0.5, g: 0.8, b: 0.55, a: 1}
+  intersectionClearanceRadius: 3
+  blockInset: 0
+  useCrossSection: 0
+  lanesPerDirection: 1
+  oneWay: 1
+  laneWidth: 3.25
+  parkingLaneWidth: 0
+  bikeLaneWidth: 0
+  medianWidth: 0
+  sidewalkWidth: 0
+  curbHeight: 0.15
+  curbRadius: 4
+  sidewalkMaterial: {fileID: 2100000, guid: 959d7d3a1eae4ec4a9015ee4fafc8210, type: 2}
+  curbMaterial: {fileID: 2100000, guid: 92de5dd8cd53a6043a7e0cc1d9ca1a8d, type: 2}
+  markingMaterial: {fileID: 0}
+  centerLineMaterial: {fileID: 0}
+  laneMarkings: 0
+  crosswalks: 0
+  crosswalkWidth: 3.5
+  meshMaterial: {fileID: 2100000, guid: 064229b8b2d123942b7b3a5c3b94d258, type: 2}
+  description: "Vicolo di servizio a senso unico, senza marciapiedi n\xE9 segnaletica."

@@ -74,6 +74,54 @@ public sealed class StreetFurnitureTests
     }
 
     [Test]
+    public void AlongSidewalk_ZoneFilterUsesTheBlockBehindTheSidewalk()
+    {
+        RoadDetailResult details = RoadDetailGeometry.Build(Crossing());
+        var green = ScriptableObject.CreateInstance<ZoneType>();
+        var other = ScriptableObject.CreateInstance<ZoneType>();
+        disposables.Add(green);
+        disposables.Add(other);
+        var rule = new StreetFurnitureRule
+        {
+            placement = StreetFurniturePlacement.AlongSidewalk, roadLevels = RoadLevelMask.All,
+            spacing = 20f, endClearance = 5f, clearanceRadius = 0f, onlyZones = new List<ZoneType> { green }
+        };
+
+        // Isolato "verde" solo nel quadrante x > 0, z > 0.
+        StreetFurniturePlan plan = StreetFurniturePlanner.Plan(details, new[] { rule }, 1,
+            p => p.x > 0f && p.z > 0f ? green : other);
+        Assert.That(plan.placements.Count, Is.GreaterThan(0));
+        foreach (StreetFurnitureInstance instance in plan.placements)
+            Assert.That(instance.position.x > 0f && instance.position.z > 0f, Is.True,
+                "solo davanti all'isolato della zona scelta");
+
+        Assert.That(StreetFurniturePlanner.Plan(details, new[] { rule }, 1).placements.Count, Is.EqualTo(0),
+            "senza la zona degli isolati il filtro non piazza nulla");
+    }
+
+    [Test]
+    public void AlongSidewalk_StreetShareDecidesPerSpan()
+    {
+        RoadDetailResult details = RoadDetailGeometry.Build(Crossing());
+        var rule = new StreetFurnitureRule
+        {
+            placement = StreetFurniturePlacement.AlongSidewalk, roadLevels = RoadLevelMask.All,
+            spacing = 10f, endClearance = 5f, clearanceRadius = 0f, streetShare = 0.5f
+        };
+
+        int total = 0;
+        for (int seed = 1; seed <= 20; seed++) total += StreetFurniturePlanner.Plan(details, new[] { rule }, seed).placements.Count;
+        rule.streetShare = 1f;
+        int full = 0;
+        for (int seed = 1; seed <= 20; seed++) full += StreetFurniturePlanner.Plan(details, new[] { rule }, seed).placements.Count;
+
+        Assert.That(total, Is.GreaterThan(full / 5).And.LessThan(full * 4 / 5),
+            "con quota 0,5 compare circa su metà dei tratti");
+        rule.streetShare = 0f;
+        Assert.That(StreetFurniturePlanner.Plan(details, new[] { rule }, 1).placements.Count, Is.EqualTo(0));
+    }
+
+    [Test]
     public void Plan_IsDeterministicAndRespectsClearance()
     {
         RoadDetailResult details = RoadDetailGeometry.Build(Crossing());

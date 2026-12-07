@@ -31,6 +31,11 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
             return report;
         }
 
+        // I tipi di strada vengono dallo stile della città (ruoli assegnati), altrimenti dalla configurazione.
+        AmericanCityConfig styled = WithStyleProfiles(config, cityData.GetPalette() as CityStyle);
+        if (styled != config) config = styled;
+        else styled = null;
+
         CityGenerationProgress.Report(0.08f, "Creazione del centro città...");
         currentTerrain = new RoadTerrainContext
         {
@@ -43,12 +48,25 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
             if (config.roadLayout == AmericanRoadLayout.Growth)
                 GenerateRoadNetworkGrowth(context.manager, config, cityData, ref report);
             else
+            {
                 GenerateRoadNetworkGrid(context.manager, config, ref report);
+                if (config.removeDeadEndStreets)
+                {
+                    int removed = RemoveDeadEndStreets(context.manager, cityData);
+                    if (removed > 0)
+                    {
+                        report.segmentsCreated = Mathf.Max(0, report.segmentsCreated - removed);
+                        report.EnsureWarnings();
+                        report.warnings.Add("Strade a fondo cieco rimosse: " + removed + " tratti.");
+                    }
+                }
+            }
             currentTerrain.AppendWarnings(ref report);
         }
         finally
         {
             currentTerrain = null;
+            if (styled != null) UnityEngine.Object.DestroyImmediate(styled);
         }
         int removedOrphans = RemoveOrphanNodes(cityData);
         if (removedOrphans > 0) context.manager.InvalidateBulkNodeSpatialIndex();
@@ -57,6 +75,22 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         EditorUtility.SetDirty(cityData);
         SceneView.RepaintAll();
         return report;
+    }
+
+    /// <summary>Copia temporanea della configurazione con i tipi di strada dello stile (se ne assegna).</summary>
+    internal static AmericanCityConfig WithStyleProfiles(AmericanCityConfig config, CityStyle style)
+    {
+        if (style == null || style.roadRoles == null) return config;
+        CityStyleRoadRoles roles = style.roadRoles;
+        if (roles.highway == null && roles.mainRoad == null && roles.localStreet == null && roles.alley == null) return config;
+        AmericanCityConfig copy = UnityEngine.Object.Instantiate(config);
+        copy.hideFlags = HideFlags.HideAndDontSave;
+        copy.highwayProfile = style.RoadFor(RoadHierarchyLevel.Highway);
+        copy.majorGridProfile = style.RoadFor(RoadHierarchyLevel.MainRoad);
+        copy.localStreetProfile = style.RoadFor(RoadHierarchyLevel.LocalStreet);
+        copy.localAvenueProfile = roles.localAvenue;
+        copy.alleyProfile = roles.alley;
+        return copy;
     }
 
     private static CityNode GetOrCreateNode(CityManager manager, Vector3 position, float mergeThreshold, ref CityGenerationReport report)
@@ -268,12 +302,12 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
             float rad = angleDeg * Mathf.Deg2Rad;
             Vector3 dirA = new Vector3(Mathf.Sin(rad), 0f, Mathf.Cos(rad)).normalized;
 
-            GenerateHighwayArm(manager, centerNode, p0, dirA, step, capRadius, merge, profile, ref report);
-            GenerateHighwayArm(manager, centerNode, p0, -dirA, step, capRadius, merge, profile, ref report);
+            GenerateHighwayArm(manager, config, centerNode, p0, dirA, step, capRadius, merge, profile, ref report);
+            GenerateHighwayArm(manager, config, centerNode, p0, -dirA, step, capRadius, merge, profile, ref report);
         }
     }
 
-    private static void GenerateHighwayArm(CityManager manager, CityNode centerNode, Vector3 p0, Vector3 direction, float step, float capRadius, float merge, RoadProfile profile, ref CityGenerationReport report)
+    private static void GenerateHighwayArm(CityManager manager, AmericanCityConfig config, CityNode centerNode, Vector3 p0, Vector3 direction, float step, float capRadius, float merge, RoadProfile profile, ref CityGenerationReport report)
     {
         CityNode prevNode = centerNode;
         float dist = step;
@@ -281,6 +315,11 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         while (dist <= capRadius + step * 0.01f)
         {
             Vector3 pos = p0 + direction * dist;
+            // Con le sole celle chiuse l'autostrada si ferma al bordo della città, come la griglia.
+            if (config.onlyClosedCells && !InsideClosedCells(config, p0, pos, capRadius))
+            {
+                break;
+            }
             CityNode node = GetOrCreateNode(manager, pos, merge, ref report);
             if (node == null)
             {
@@ -302,6 +341,17 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         int halfStepsX = Mathf.CeilToInt(capRadius / spacingX);
         int halfStepsZ = Mathf.CeilToInt(capRadius / spacingZ);
         var gridNodes = new Dictionary<(int, int), CityNode>();
+        int closedCells = 0;
+        if (config.onlyClosedCells)
+            for (int cx = -halfStepsX; cx < halfStepsX; cx++)
+                for (int cz = -halfStepsZ; cz < halfStepsZ; cz++)
+                    if (IsClosedCell(config, cx, cz, capRadius)) closedCells++;
+        if (config.onlyClosedCells && closedCells == 0)
+        {
+            report.warnings.Add($"Griglia: nessuna cella sta tutta nel raggio di {capRadius:0} m. " +
+                                $"Serve un raggio di almeno {MinRadiusForOneRing(config):0} m.");
+            return;
+        }
 
         for (int ix = -halfStepsX; ix <= halfStepsX; ix++)
         {
@@ -311,7 +361,10 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                 float x = world.x;
                 float z = world.z;
 
-                if ((x - p0.x) * (x - p0.x) + (z - p0.z) * (z - p0.z) > capRadius * capRadius)
+                if (config.onlyClosedCells
+                        ? !IsClosedCell(config, ix - 1, iz - 1, capRadius) && !IsClosedCell(config, ix, iz - 1, capRadius) &&
+                          !IsClosedCell(config, ix - 1, iz, capRadius) && !IsClosedCell(config, ix, iz, capRadius)
+                        : (x - p0.x) * (x - p0.x) + (z - p0.z) * (z - p0.z) > capRadius * capRadius)
                 {
                     continue;
                 }
@@ -332,6 +385,10 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                 {
                     continue;
                 }
+                if (config.onlyClosedCells && !IsClosedCell(config, ix, iz - 1, capRadius) && !IsClosedCell(config, ix, iz, capRadius))
+                {
+                    continue;
+                }
 
                 Connect(manager, a, b, profile, false, ref report);
             }
@@ -342,6 +399,10 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
             for (int iz = -halfStepsZ; iz < halfStepsZ; iz++)
             {
                 if (!gridNodes.TryGetValue((ix, iz), out CityNode a) || !gridNodes.TryGetValue((ix, iz + 1), out CityNode b))
+                {
+                    continue;
+                }
+                if (config.onlyClosedCells && !IsClosedCell(config, ix - 1, iz, capRadius) && !IsClosedCell(config, ix, iz, capRadius))
                 {
                     continue;
                 }
@@ -392,6 +453,11 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
                 float ccx = cellCenter.x;
                 float ccz = cellCenter.z;
                 if ((ccx - p0.x) * (ccx - p0.x) + (ccz - p0.z) * (ccz - p0.z) > localCap * localCap)
+                {
+                    continue;
+                }
+                // Senza i quattro lati della griglia principale le strade locali finirebbero nel vuoto.
+                if (config.onlyClosedCells && !IsClosedCell(config, cx, cz, config.maxGenerationRadius))
                 {
                     continue;
                 }
@@ -493,6 +559,36 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
         }
     }
 
+    /// <summary>True se i quattro angoli della cella (cx, cz) della griglia principale stanno nel raggio.</summary>
+    public static bool IsClosedCell(AmericanCityConfig config, int cx, int cz, float radius)
+    {
+        float r2 = radius * radius;
+        for (int corner = 0; corner < 4; corner++)
+        {
+            float x = (cx + (corner & 1)) * config.MajorSpacingX;
+            float z = (cz + (corner >> 1)) * config.MajorSpacingZ;
+            // La rotazione della griglia non cambia la distanza dal centro.
+            if (x * x + z * z > r2) return false;
+        }
+        return true;
+    }
+
+    /// <summary>True se il punto cade in una cella chiusa (sul bordo conta la cella verso il centro).</summary>
+    private static bool InsideClosedCells(AmericanCityConfig config, Vector3 p0, Vector3 position, float radius)
+    {
+        float radians = -config.gridRotationDegrees * Mathf.Deg2Rad;
+        float dx = (position.x - p0.x) * 0.9999f, dz = (position.z - p0.z) * 0.9999f;
+        float localX = dx * Mathf.Cos(radians) - dz * Mathf.Sin(radians);
+        float localZ = dx * Mathf.Sin(radians) + dz * Mathf.Cos(radians);
+        return IsClosedCell(config, Mathf.FloorToInt(localX / config.MajorSpacingX), Mathf.FloorToInt(localZ / config.MajorSpacingZ), radius);
+    }
+
+    /// <summary>Raggio minimo per avere le 4 celle attorno al centro (diagonale di una cella).</summary>
+    public static float MinRadiusForOneRing(AmericanCityConfig config)
+    {
+        return Mathf.Sqrt(config.MajorSpacingX * config.MajorSpacingX + config.MajorSpacingZ * config.MajorSpacingZ);
+    }
+
     private static Vector3 ToWorldGrid(
         AmericanCityConfig config,
         Vector3 origin,
@@ -528,6 +624,128 @@ public class AmericanRoadNetworkPlugin : IRoadNetworkGenerationPlugin
             return value <= config.localStreetContinuity;
         }
     }
+
+    /// <summary>Distanza (m) entro cui un nodo conta come appoggiato a un tratto.</summary>
+    private const float DeadEndContactDistance = 1f;
+
+    /// <summary>
+    /// Toglie i tratti a fondo cieco, ripetendo finché non ne restano: non delimitano nessun isolato.
+    /// La rete arriva qui prima della riparazione degli incroci, quindi:
+    /// - un estremo appoggiato a un'altra strada non è libero (incrocio a T, il nodo arriva dopo);
+    /// - un tratto con un estremo libero che passa sopra nodi di altre strade viene prima diviso in quei
+    ///   nodi, così si toglie solo il pezzo esterno e non quello che separa due isolati;
+    /// - un tratto che ne incrocia un altro senza nodo comune resta (non si sa ancora dove finisce).
+    /// Le autostrade non vengono toccate (escono dalla città di proposito). Restituisce il numero di
+    /// tratti rimossi; i nodi rimasti soli li toglie <see cref="RemoveOrphanNodes"/>.
+    /// </summary>
+    public static int RemoveDeadEndStreets(CityManager manager, CityData data)
+    {
+        if (manager == null || data == null || data.segments == null) return 0;
+        int removed = 0;
+        var doomed = new List<int>();
+        int guard = data.segments.Count * 4 + 16;
+        while (guard-- > 0)
+        {
+            doomed.Clear();
+            bool split = false;
+            foreach (CitySegment segment in data.segments)
+            {
+                if (segment == null) continue;
+                if (segment.roadProfile != null && segment.roadProfile.hierarchyLevel == RoadHierarchyLevel.Highway) continue;
+                CityNode a = data.GetNode(segment.nodeA_ID);
+                CityNode b = data.GetNode(segment.nodeB_ID);
+                bool freeA = IsFreeEnd(data, a), freeB = IsFreeEnd(data, b);
+                if (!freeA && !freeB) continue;
+                if (a == null || b == null)
+                {
+                    doomed.Add(segment.id);
+                    continue;
+                }
+
+                // Nodo di un'altra strada sopra il tratto: si divide lì, il più vicino all'estremo libero.
+                Vector3 free = freeA ? a.position : b.position;
+                CityNode cut = ClosestNodeOnSegment(data, segment, a, b, free, out float t);
+                if (cut != null)
+                {
+                    manager.SplitSegment(segment.id, t, cut.id);
+                    split = true;
+                    break;
+                }
+                if (CrossesAnotherSegment(data, segment, a, b)) continue;
+                doomed.Add(segment.id);
+            }
+            if (split) continue;
+            if (doomed.Count == 0) break;
+            foreach (int id in doomed) manager.RemoveSegment(id);
+            removed += doomed.Count;
+        }
+        if (removed > 0) manager.InvalidateBulkNodeSpatialIndex();
+        return removed;
+    }
+
+    /// <summary>Estremo libero: nodo con al più un tratto e non appoggiato a nessun altro tratto.</summary>
+    private static bool IsFreeEnd(CityData data, CityNode node)
+    {
+        if (node == null || node.connectedSegmentIDs == null || node.connectedSegmentIDs.Count == 0) return true;
+        if (node.connectedSegmentIDs.Count > 1) return false;
+        var p = new Vector2(node.position.x, node.position.z);
+        foreach (CitySegment other in data.segments)
+        {
+            if (other == null || other.nodeA_ID == node.id || other.nodeB_ID == node.id) continue;
+            CityNode a = data.GetNode(other.nodeA_ID);
+            CityNode b = data.GetNode(other.nodeB_ID);
+            if (a == null || b == null) continue;
+            if (CityPolygon2D.DistanceToSegment(p, Flat(a.position), Flat(b.position)) <= DeadEndContactDistance)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>Nodo (di altre strade) che sta sul tratto, il più vicino a <paramref name="from"/>; t da A.</summary>
+    private static CityNode ClosestNodeOnSegment(CityData data, CitySegment segment, CityNode a, CityNode b, Vector3 from, out float t)
+    {
+        t = 0f;
+        Vector2 pa = Flat(a.position), pb = Flat(b.position), ab = pb - pa;
+        float length2 = ab.sqrMagnitude;
+        if (length2 < 1e-4f) return null;
+        CityNode best = null;
+        float bestDistance = float.MaxValue;
+        foreach (CityNode node in data.nodes)
+        {
+            if (node == null || node.id == a.id || node.id == b.id) continue;
+            if (node.connectedSegmentIDs == null || node.connectedSegmentIDs.Count == 0) continue;
+            Vector2 p = Flat(node.position);
+            float u = Vector2.Dot(p - pa, ab) / length2;
+            if (u <= 0.001f || u >= 0.999f) continue;
+            if ((pa + ab * u - p).magnitude > DeadEndContactDistance) continue;
+            float distance = Vector2.Distance(p, Flat(from));
+            if (distance >= bestDistance) continue;
+            bestDistance = distance;
+            best = node;
+            t = u;
+        }
+        return best;
+    }
+
+    private static bool CrossesAnotherSegment(CityData data, CitySegment segment, CityNode a, CityNode b)
+    {
+        Vector2 p = Flat(a.position), q = Flat(b.position);
+        foreach (CitySegment other in data.segments)
+        {
+            if (other == null || other.id == segment.id) continue;
+            if (other.nodeA_ID == a.id || other.nodeA_ID == b.id || other.nodeB_ID == a.id || other.nodeB_ID == b.id) continue;
+            CityNode c = data.GetNode(other.nodeA_ID);
+            CityNode d = data.GetNode(other.nodeB_ID);
+            if (c == null || d == null) continue;
+            Vector2 r = Flat(c.position), s2 = Flat(d.position);
+            float d1 = CityPolygon2D.Cross(s2 - r, p - r), d2 = CityPolygon2D.Cross(s2 - r, q - r);
+            float d3 = CityPolygon2D.Cross(q - p, r - p), d4 = CityPolygon2D.Cross(q - p, s2 - p);
+            if (d1 * d2 < 0f && d3 * d4 < 0f) return true;
+        }
+        return false;
+    }
+
+    private static Vector2 Flat(Vector3 v) => new Vector2(v.x, v.z);
 
     private static int RemoveOrphanNodes(CityData data)
     {

@@ -7,7 +7,7 @@ namespace BSCCityBuilder.Core
 /// Asset che descrive una destinazione d'uso della città.
 /// Colore e altezza edificio sono ora definiti per zona tramite ScriptableObject.
 /// </summary>
-[CreateAssetMenu(fileName = "ZoneType", menuName = "City Builder/Zone Type")]
+[CreateAssetMenu(fileName = "ZoneType", menuName = "City Builder/Avanzate/Zone Type")]
 public class ZoneType : ScriptableObject
 {
     public string displayName = "New Zone";
@@ -30,25 +30,202 @@ public class ZoneType : ScriptableObject
 
     public bool IsOpenSpace => !string.IsNullOrWhiteSpace(openSpaceTypeId);
 
-    [Header("Edifici modulari")]
-    [Tooltip("Kit di moduli: gli edifici vengono composti impilando piani fino all'altezza obiettivo del lotto.")]
-    public ModularBuildingKit modularKit;
-    [Tooltip("Quota di lotti modulari quando la zona ha anche prefab interi (1 = solo modulari).")]
-    [Range(0f, 1f)] public float modularShare = 1f;
+    /// <summary>Peso massimo di un edificio della zona (prefab o kit).</summary>
+    public const float MaxBuildingWeight = 100f;
+
+    // Prima la quota di lotti modulari era un valore della zona: ora è data dai pesi degli edifici.
+    [SerializeField, HideInInspector, UnityEngine.Serialization.FormerlySerializedAs("modularShare")]
+    private float legacyModularShare = -1f;
+
+    // Prima i kit modulari erano un campo a parte: ora sono edifici della zona come i prefab.
+    [SerializeField, HideInInspector, UnityEngine.Serialization.FormerlySerializedAs("modularKit")]
+    private ModularBuildingKit legacyModularKit;
+
+    private void OnEnable()
+    {
+        EnsurePrefabEntries(false);
+    }
 
     private void OnValidate()
     {
-        EnsurePrefabEntries();
+        EnsurePrefabEntries(false);
     }
 
-    public void EnsurePrefabEntries()
+    public void EnsurePrefabEntries() => EnsurePrefabEntries(true);
+
+    /// <summary>
+    /// Prepara la lista e converte i vecchi campi. La vecchia quota modulare si converte solo fuori dal
+    /// caricamento (<paramref name="convertShare"/>): durante OnEnable i riferimenti ai prefab possono
+    /// non essere ancora risolti e la conversione la perderebbe.
+    /// </summary>
+    private void EnsurePrefabEntries(bool convertShare)
     {
         if (buildingPrefabEntries == null)
         {
             buildingPrefabEntries = new List<ZonePrefabSpawnEntry>();
         }
 
+        if (legacyModularKit != null)
+        {
+            if (!ContainsModularKit(legacyModularKit))
+                buildingPrefabEntries.Add(new ZonePrefabSpawnEntry { modularKit = legacyModularKit, spawnProbability = 1f });
+            legacyModularKit = null;
+        }
+
+        if (convertShare && legacyModularShare >= 0f)
+        {
+            float share = legacyModularShare;
+            legacyModularShare = -1f; // prima della conversione: SetModularShare rilegge i pesi
+            SetModularShare(share);
+        }
     }
+
+    // ── Pesi ─────────────────────────────────────────────────────────────────
+
+    /// <summary>Somma dei pesi dei prefab interi della zona.</summary>
+    public float TotalPrefabWeight
+    {
+        get
+        {
+            EnsurePrefabEntries();
+            float total = 0f;
+            if (buildingPrefabEntries != null)
+                foreach (ZonePrefabSpawnEntry entry in buildingPrefabEntries)
+                    if (entry != null && entry.prefab != null) total += Mathf.Max(0f, entry.spawnProbability);
+            return total;
+        }
+    }
+
+    /// <summary>Somma dei pesi dei kit modulari utilizzabili della zona.</summary>
+    public float TotalModularKitWeight
+    {
+        get
+        {
+            EnsurePrefabEntries();
+            float total = 0f;
+            if (buildingPrefabEntries != null)
+                foreach (ZonePrefabSpawnEntry entry in buildingPrefabEntries)
+                    if (entry != null && entry.prefab == null && IsUsable(entry.modularKit)) total += Mathf.Max(0f, entry.spawnProbability);
+            return total;
+        }
+    }
+
+    /// <summary>
+    /// Quota attesa di lotti modulari dai pesi (0..1). È una stima: un prefab che non entra nella
+    /// particella lascia il lotto ai kit.
+    /// </summary>
+    public float EstimatedModularShare
+    {
+        get
+        {
+            float kits = TotalModularKitWeight, prefabs = TotalPrefabWeight;
+            return kits + prefabs > 0f ? kits / (kits + prefabs) : 0f;
+        }
+    }
+
+    /// <summary>
+    /// Imposta i pesi dei kit perché la quota attesa di lotti modulari sia <paramref name="share"/>,
+    /// mantenendo le proporzioni tra i kit (peso massimo <see cref="MaxBuildingWeight"/>).
+    /// </summary>
+    public void SetModularShare(float share)
+    {
+        if (buildingPrefabEntries == null) return;
+        float prefabs = TotalPrefabWeight;
+        var kits = buildingPrefabEntries.FindAll(entry => entry != null && entry.prefab == null && entry.modularKit != null);
+        if (kits.Count == 0 || prefabs <= 0f) return;
+        share = Mathf.Clamp01(share);
+        float target = share >= 0.999f ? MaxBuildingWeight * kits.Count : share * prefabs / (1f - share);
+        float current = 0f;
+        foreach (ZonePrefabSpawnEntry entry in kits) current += Mathf.Max(0f, entry.spawnProbability);
+        foreach (ZonePrefabSpawnEntry entry in kits)
+        {
+            float part = current > 0f ? Mathf.Max(0f, entry.spawnProbability) / current : 1f / kits.Count;
+            entry.spawnProbability = Mathf.Clamp(Mathf.Round(target * part * 100f) / 100f, 0f, MaxBuildingWeight);
+        }
+    }
+
+    // ── Edifici modulari ─────────────────────────────────────────────────────
+
+    /// <summary>Kit modulari della zona utilizzabili (con almeno uno stile e peso maggiore di zero), in ordine.</summary>
+    public List<ModularBuildingKit> GetModularKits()
+    {
+        EnsurePrefabEntries();
+        var kits = new List<ModularBuildingKit>();
+        foreach (ZonePrefabSpawnEntry entry in buildingPrefabEntries)
+            if (entry != null && entry.prefab == null && IsUsable(entry.modularKit) && entry.spawnProbability > 0f && !kits.Contains(entry.modularKit))
+                kits.Add(entry.modularKit);
+        return kits;
+    }
+
+    public bool HasModularKits => GetModularKits().Count > 0;
+
+    /// <summary>Kit principale (quello con il peso maggiore): dimensiona le particelle delle zone solo modulari.</summary>
+    public ModularBuildingKit GetPrimaryModularKit()
+    {
+        ModularBuildingKit best = null;
+        float bestWeight = -1f;
+        EnsurePrefabEntries();
+        foreach (ZonePrefabSpawnEntry entry in buildingPrefabEntries)
+        {
+            if (entry == null || entry.prefab != null || !IsUsable(entry.modularKit) || entry.spawnProbability <= bestWeight) continue;
+            best = entry.modularKit;
+            bestWeight = entry.spawnProbability;
+        }
+        return best;
+    }
+
+    /// <summary>Scelta pesata di un kit con un valore casuale deterministico <paramref name="t01"/> in [0,1).</summary>
+    public ModularBuildingKit PickModularKit(float t01)
+    {
+        EnsurePrefabEntries();
+        float total = 0f;
+        foreach (ZonePrefabSpawnEntry entry in buildingPrefabEntries)
+            if (entry != null && entry.prefab == null && IsUsable(entry.modularKit)) total += Mathf.Max(0f, entry.spawnProbability);
+        if (total <= 0f) return null;
+        float target = Mathf.Clamp01(t01) * total;
+        ModularBuildingKit last = null;
+        foreach (ZonePrefabSpawnEntry entry in buildingPrefabEntries)
+        {
+            if (entry == null || entry.prefab != null || !IsUsable(entry.modularKit)) continue;
+            float weight = Mathf.Max(0f, entry.spawnProbability);
+            if (weight <= 0f) continue;
+            last = entry.modularKit;
+            if (target < weight) return last;
+            target -= weight;
+        }
+        return last;
+    }
+
+    /// <summary>Compatibilità: il kit principale; assegnarlo sostituisce tutti i kit della zona.</summary>
+    public ModularBuildingKit modularKit
+    {
+        get => GetPrimaryModularKit();
+        set
+        {
+            EnsurePrefabEntries();
+            buildingPrefabEntries.RemoveAll(entry => entry != null && entry.prefab == null && entry.modularKit != null);
+            if (value != null) buildingPrefabEntries.Add(new ZonePrefabSpawnEntry { modularKit = value, spawnProbability = 1f });
+        }
+    }
+
+    public bool ContainsModularKit(ModularBuildingKit kit)
+    {
+        if (kit == null || buildingPrefabEntries == null) return false;
+        foreach (ZonePrefabSpawnEntry entry in buildingPrefabEntries)
+            if (entry != null && entry.prefab == null && entry.modularKit == kit) return true;
+        return false;
+    }
+
+    public bool TryAddModularKit(ModularBuildingKit kit, float weight = 1f)
+    {
+        if (kit == null) return false;
+        EnsurePrefabEntries();
+        if (ContainsModularKit(kit)) return false;
+        buildingPrefabEntries.Add(new ZonePrefabSpawnEntry { modularKit = kit, spawnProbability = Mathf.Clamp(weight, 0f, MaxBuildingWeight) });
+        return true;
+    }
+
+    private static bool IsUsable(ModularBuildingKit kit) => kit != null && kit.styles != null && kit.styles.Count > 0;
 
     public List<ZonePrefabSpawnEntry> GetValidPrefabEntries(bool includeZeroProbability = false)
     {
@@ -63,7 +240,7 @@ public class ZoneType : ScriptableObject
                 continue;
             }
 
-            float probability = Mathf.Clamp01(entry.spawnProbability);
+            float probability = Mathf.Clamp(entry.spawnProbability, 0f, MaxBuildingWeight);
             if (!includeZeroProbability && probability <= 0f)
             {
                 continue;
@@ -128,16 +305,17 @@ public class ZoneType : ScriptableObject
         buildingPrefabEntries.Add(new ZonePrefabSpawnEntry
         {
             prefab = prefab,
-            spawnProbability = Mathf.Clamp01(spawnProbability)
+            spawnProbability = Mathf.Clamp(spawnProbability, 0f, MaxBuildingWeight)
         });
 
         return true;
     }
 
+    /// <summary>Sostituisce i prefab interi della zona; i kit modulari restano.</summary>
     public void SetPrefabs(IEnumerable<GameObject> prefabs)
     {
         EnsurePrefabEntries();
-        buildingPrefabEntries.Clear();
+        buildingPrefabEntries.RemoveAll(entry => entry == null || entry.prefab != null || entry.modularKit == null);
 
         if (prefabs != null)
         {
@@ -186,11 +364,21 @@ public struct CityDensityCenter
     }
 }
 
+/// <summary>
+/// Un edificio della zona: un prefab intero oppure un kit modulare (edifici composti a moduli).
+/// Ogni lotto sceglie tra gli edifici della zona che ci stanno, in proporzione al peso.
+/// </summary>
 [System.Serializable]
 public class ZonePrefabSpawnEntry
 {
     public GameObject prefab;
-    [Range(0f, 1f)] public float spawnProbability = 1f;
+    [Tooltip("In alternativa al prefab: edifici composti a moduli con questo kit.")]
+    public ModularBuildingKit modularKit;
+    [Tooltip("Peso nella scelta tra gli edifici della zona (1 = normale, 0 = mai). Un kit modulare con peso 10 " +
+             "vale quanto dieci prefab con peso 1.")]
+    [Range(0f, ZoneType.MaxBuildingWeight)] public float spawnProbability = 1f;
+
+    public bool IsModular => prefab == null && modularKit != null;
 }
 
 public enum CitySegmentGeometryType
@@ -221,7 +409,7 @@ public class CityRoundaboutSettings
     [Tooltip("Numero di sezioni usate per costruire l'anello.")]
     public int resolution = 32;
 
-    [Tooltip("Materiale opzionale per l'isola centrale.")]
+    [Tooltip("Solo per le città senza stile: con uno stile vale il materiale dell'isola della tavolozza.")]
     public Material islandMaterial;
 
     [Tooltip("Genera anche la superficie dell'isola centrale.")]

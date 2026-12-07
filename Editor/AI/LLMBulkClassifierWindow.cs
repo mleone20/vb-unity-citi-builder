@@ -15,7 +15,7 @@ public class LLMBulkClassifierWindow : EditorWindow
     private Vector2 scroll;
     private int previewResolution = 1024;
 
-    [MenuItem("Tools/City Builder/LLM Bulk Classifier")]
+    [MenuItem("Tools/City Builder/Avanzate/LLM Bulk Classifier", false, 200)]
     public static void ShowWindow()
     {
         LLMBulkClassifierWindow window = GetWindow<LLMBulkClassifierWindow>("LLM Bulk Classifier");

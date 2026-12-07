@@ -7,7 +7,7 @@ namespace BSCCityBuilder.Core
 /// Raccolta degli asset utilizzabili da una città.
 /// Consente a città diverse di esporre set differenti di zone e strade.
 /// </summary>
-[CreateAssetMenu(fileName = "CityPalette", menuName = "City Builder/City Palette", order = 2)]
+[CreateAssetMenu(fileName = "CityPalette", menuName = "City Builder/Avanzate/City Palette", order = 2)]
 public class CityPalette : ScriptableObject
 {
     [Header("Zone disponibili")]
@@ -55,6 +55,17 @@ public class CityPalette : ScriptableObject
         {
             roadProfiles.Add(roadProfile);
         }
+    }
+
+    protected void RemoveZoneTypeInternal(ZoneType zoneType)
+    {
+        zoneTypes.Remove(zoneType);
+    }
+
+    protected void RemoveRoadProfileInternal(RoadProfile roadProfile)
+    {
+        roadProfiles.Remove(roadProfile);
+        if (defaultRoadProfile == roadProfile) defaultRoadProfile = roadProfiles.Count > 0 ? roadProfiles[0] : null;
     }
 #endif
 

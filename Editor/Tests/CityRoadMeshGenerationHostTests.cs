@@ -139,24 +139,36 @@ public sealed class CityRoadMeshGenerationHostTests
                 }
             };
 
-            MethodInfo method = typeof(
-                BSCCityBuilder.Editor.Roads.GeNa.GeNaRoadMeshGenerationEngine)
-                .GetMethod(
-                    "BuildMixedProfileJunctionSurfaces",
-                    BindingFlags.Static | BindingFlags.NonPublic);
-            Assert.That(method, Is.Not.Null);
-            var report = new RoadMeshBuildResult();
-            int generated = (int)method.Invoke(null, new object[]
-            {
-                request,
-                paths,
-                new GeNaRoadMeshSettings(),
-                patchParent.transform,
-                report
-            });
+            // Pianificazione, taglio delle strade e superficie d'incrocio sono tre passi distinti.
+            const BindingFlags Private = BindingFlags.Static | BindingFlags.NonPublic;
+            System.Type engine = typeof(BSCCityBuilder.Editor.Roads.GeNa.GeNaRoadMeshGenerationEngine);
+            MethodInfo plan = engine.GetMethod("PlanMixedJunctions", Private);
+            MethodInfo trim = engine.GetMethod("TrimPathsAtMixedJunctions", Private);
+            MethodInfo build = engine.GetMethod("BuildMixedJunctionSurfaces", Private);
+            Assert.That(plan, Is.Not.Null);
+            Assert.That(trim, Is.Not.Null);
+            Assert.That(build, Is.Not.Null);
 
+            var report = new RoadMeshBuildResult();
+            var plans = (System.Collections.IList)plan.Invoke(null, new object[] { request, paths, new GeNaRoadMeshSettings() });
+            Assert.That(plans.Count, Is.EqualTo(1), "Un incrocio tra due tipi di strada.");
+
+            var trimmed = (List<RoadPathBuildData>)trim.Invoke(null, new object[] { paths, plans, report });
+            // Le strade non vengono spezzate: stessi tratti, solo accorciati prima dell'incrocio.
+            Assert.That(trimmed.Count, Is.EqualTo(4));
+            for (int i = 0; i < trimmed.Count; i++)
+            {
+                Assert.That(trimmed[i].segmentId, Is.EqualTo(i + 1));
+                Assert.That(trimmed[i].startNodeId == junctionId || trimmed[i].endNodeId == junctionId, Is.False,
+                    "Il tratto tagliato non è più collegato al nodo dell'incrocio.");
+                float closest = Mathf.Min(trimmed[i].points[0].magnitude,
+                    trimmed[i].points[trimmed[i].points.Count - 1].magnitude);
+                Assert.That(closest, Is.GreaterThan(0.25f), "La strada si ferma al bordo dell'incrocio.");
+            }
+            Assert.That(paths[0].points[0], Is.EqualTo(Vector3.zero), "I tratti originali restano intatti.");
+
+            int generated = (int)build.Invoke(null, new object[] { plans, patchParent.transform, report });
             Assert.That(generated, Is.EqualTo(1));
-            Assert.That(paths.Count, Is.EqualTo(4));
             Assert.That(patchParent.transform.childCount, Is.EqualTo(1));
             Transform patchRoot = patchParent.transform.GetChild(0);
             Assert.That(patchRoot.childCount, Is.EqualTo(1));
@@ -164,10 +176,6 @@ public sealed class CityRoadMeshGenerationHostTests
             Assert.That(filter, Is.Not.Null);
             Assert.That(filter.sharedMesh, Is.Not.Null);
             Assert.That(filter.sharedMesh.vertexCount, Is.GreaterThanOrEqualTo(5));
-            for (int i = 0; i < paths.Count; i++)
-            {
-                Assert.That(paths[i].segmentId, Is.EqualTo(i + 1));
-            }
         }
         finally
         {
@@ -292,13 +300,12 @@ public sealed class CityRoadMeshGenerationHostTests
             CityNode a = manager.AddNode(Vector3.zero);
             CityNode b = manager.AddNode(Vector3.right * 10f);
             CitySegment first = manager.AddSegment(a.id, b.id);
-            LogAssert.Expect(
-                LogType.Warning,
-                $"[CityManager] Segmento tra {b.id} e {a.id} già esiste!");
+            // Il doppione restituisce il tratto esistente, senza avvisi (durante il bulk edit è normale).
             CitySegment duplicate = manager.AddSegment(b.id, a.id);
 
             Assert.That(duplicate, Is.SameAs(first));
             Assert.That(cityData.segments.Count, Is.EqualTo(1));
+            LogAssert.NoUnexpectedReceived();
         }
         finally
         {

@@ -4,7 +4,7 @@ using BSCCityBuilder.Core;
 
 namespace BSCCityBuilder.Generation
 {
-[CreateAssetMenu(fileName = "FrontageLayout", menuName = "City Builder/Layout Operations/Frontage")]
+[CreateAssetMenu(fileName = "FrontageLayout", menuName = "City Builder/Avanzate/Layout Operations/Frontage")]
 public class FrontageBlockLayoutOperation : BlockLayoutOperation
 {
     public bool placeOutsideBlock;

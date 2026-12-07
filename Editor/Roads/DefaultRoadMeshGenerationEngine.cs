@@ -20,7 +20,6 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
     private const float SurfaceOffset = 0.015f;
     private const float JunctionOffset = 0.025f;
     private const float MiterLimit = 4f;
-    private const int MaxDetailVerticesPerMesh = 250000;
 
     private sealed class JunctionArm
     {
@@ -57,7 +56,7 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
 
         GameObject root = new GameObject(request.outputRootName);
         root.transform.SetParent(request.outputParent, true);
-        Undo.RegisterCreatedObjectUndo(root, "Generate Road Surfaces");
+        CityGeneratedUndo.RegisterCreated(root, "Generate Road Surfaces");
 
         Dictionary<int, RoadJunctionBuildData> roundaboutNodes =
             CollectRoundaboutNodes(request);
@@ -93,6 +92,7 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         }
 
         CreateDetailObjects(details, root.transform, result);
+        BlockGroundBuilder.Rebuild(request.sourceManager, result.messages);
 
         result.outputRoot = root;
         result.succeeded = result.roadsGenerated > 0;
@@ -115,7 +115,7 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         {
             return false;
         }
-        Undo.DestroyObjectImmediate(existing.gameObject);
+        CityGeneratedUndo.Destroy(existing.gameObject);
         return true;
     }
 
@@ -165,7 +165,8 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         road.transform.SetParent(parent, true);
         road.AddComponent<MeshFilter>().sharedMesh = mesh;
         road.AddComponent<MeshRenderer>().sharedMaterial = path.material;
-        Undo.RegisterCreatedObjectUndo(road, "Generate Road Surface");
+        road.AddComponent<MeshCollider>().sharedMesh = mesh;
+        CityGeneratedUndo.RegisterCreated(road, "Generate Road Surface");
         return true;
     }
 
@@ -520,7 +521,8 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         surface.transform.SetParent(parent, true);
         surface.AddComponent<MeshFilter>().sharedMesh = mesh;
         surface.AddComponent<MeshRenderer>().sharedMaterial = material;
-        Undo.RegisterCreatedObjectUndo(surface, "Generate Road Junction");
+        surface.AddComponent<MeshCollider>().sharedMesh = mesh;
+        CityGeneratedUndo.RegisterCreated(surface, "Generate Road Junction");
         return true;
     }
 
@@ -583,7 +585,8 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         roundabout.transform.SetParent(parent, true);
         roundabout.AddComponent<MeshFilter>().sharedMesh = ringMesh;
         roundabout.AddComponent<MeshRenderer>().sharedMaterial = roadMaterial;
-        Undo.RegisterCreatedObjectUndo(roundabout, "Generate Roundabout");
+        roundabout.AddComponent<MeshCollider>().sharedMesh = ringMesh;
+        CityGeneratedUndo.RegisterCreated(roundabout, "Generate Roundabout");
 
         if (settings.generateRoundaboutIsland)
         {
@@ -632,7 +635,8 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         island.transform.SetParent(parent, true);
         island.AddComponent<MeshFilter>().sharedMesh = mesh;
         island.AddComponent<MeshRenderer>().sharedMaterial = material;
-        Undo.RegisterCreatedObjectUndo(island, "Generate Roundabout Island");
+        island.AddComponent<MeshCollider>().sharedMesh = mesh;
+        CityGeneratedUndo.RegisterCreated(island, "Generate Roundabout Island");
     }
 
     // ── Marciapiedi e segnaletica ────────────────────────────────────────────
@@ -650,6 +654,33 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
         Dictionary<int, RoadJunctionBuildData> roundaboutNodes = CollectRoundaboutNodes(request);
         List<RoadPathBuildData> paths = PreparePaths(request, roundaboutNodes, new List<string>(), false);
         return BuildDetailGeometry(paths, roundaboutNodes.Keys, false);
+    }
+
+    /// <summary>
+    /// Marciapiedi e cordoli (e, se richiesto, segnaletica) della rete come oggetti figli di
+    /// <paramref name="parent"/>: per i motori che generano solo la carreggiata (es. GeNa).
+    /// Restituisce il numero di oggetti creati.
+    /// </summary>
+    public static int BuildDetailObjects(RoadNetworkBuildRequest request, Transform parent,
+        RoadMeshBuildResult result, bool includeMarkings)
+    {
+        if (request == null || request.paths == null || parent == null || result == null)
+        {
+            return 0;
+        }
+        Dictionary<int, RoadJunctionBuildData> roundaboutNodes = CollectRoundaboutNodes(request);
+        List<RoadPathBuildData> paths = PreparePaths(request, roundaboutNodes, new List<string>(), false);
+        RoadDetailResult details = BuildDetailGeometry(paths, roundaboutNodes.Keys, true);
+        if (!includeMarkings)
+        {
+            details.meshes.RemoveAll(mesh =>
+                mesh.kind == RoadDetailKind.Marking || mesh.kind == RoadDetailKind.CenterLine);
+            details.crosswalks = 0;
+        }
+        int before = result.detailMeshesGenerated;
+        CreateDetailObjects(details, parent, result);
+        BlockGroundBuilder.Rebuild(request.sourceManager, result.messages);
+        return result.detailMeshesGenerated - before;
     }
 
     /// <summary>Pulisce i punti e accorcia i tratti alle rotonde.</summary>
@@ -805,72 +836,25 @@ public sealed class DefaultRoadMeshGenerationEngine : IRoadMeshGenerationEngine
 
         GameObject detailRoot = new GameObject("RoadDetails");
         detailRoot.transform.SetParent(parent, true);
-        Undo.RegisterCreatedObjectUndo(detailRoot, "Generate Road Details");
+        CityGeneratedUndo.RegisterCreated(detailRoot, "Generate Road Details");
 
+        // A celle, non una mesh per tutta la città: vedi CellMeshBuilder (culling).
         for (int g = 0; g < order.Count; g++)
         {
             KeyValuePair<RoadDetailKind, Material> key = order[g];
-            List<RoadDetailMesh> pieces = groups[key];
-            var vertices = new List<Vector3>();
-            var uvs = new List<Vector2>();
-            var triangles = new List<int>();
-            int chunk = 0;
-            for (int p = 0; p <= pieces.Count; p++)
+            var builder = new CellMeshBuilder();
+            foreach (RoadDetailMesh piece in groups[key])
             {
-                bool flush = p == pieces.Count ||
-                    (vertices.Count > 0 && vertices.Count + pieces[p].vertices.Count > MaxDetailVerticesPerMesh);
-                if (flush && vertices.Count > 0)
-                {
-                    string name = key.Key + "_" + key.Value.name + (chunk > 0 ? "_" + chunk : string.Empty);
-                    CreateDetailObject(name, vertices, triangles, uvs, key.Value, detailRoot.transform);
-                    result.detailMeshesGenerated++;
-                    chunk++;
-                    vertices.Clear();
-                    uvs.Clear();
-                    triangles.Clear();
-                }
-                if (p == pieces.Count)
-                {
-                    break;
-                }
-                RoadDetailMesh piece = pieces[p];
-                int offset = vertices.Count;
-                vertices.AddRange(piece.vertices);
-                for (int v = 0; v < piece.vertices.Count; v++)
-                {
-                    uvs.Add(v < piece.uvs.Count ? piece.uvs[v] : Vector2.zero);
-                }
-                for (int t = 0; t < piece.triangles.Count; t++)
-                {
-                    triangles.Add(piece.triangles[t] + offset);
-                }
+                builder.Add(piece.vertices, piece.uvs, piece.triangles);
             }
+            // Marciapiedi e cordoli si calpestano; le strisce stanno sopra la carreggiata, che ha già il suo collider.
+            bool walkable = key.Key == RoadDetailKind.Sidewalk || key.Key == RoadDetailKind.Curb;
+            result.detailMeshesGenerated += builder.Emit(
+                key.Key + "_" + key.Value.name, key.Value, detailRoot.transform, false, "Generate Road Details", walkable);
         }
 
         result.sidewalkCornersGenerated += details.sidewalkCorners;
         result.crosswalksGenerated += details.crosswalks;
-    }
-
-    private static void CreateDetailObject(string name, List<Vector3> vertices, List<int> triangles,
-        List<Vector2> uvs, Material material, Transform parent)
-    {
-        var mesh = new Mesh { name = name };
-        if (vertices.Count > 65000)
-        {
-            mesh.indexFormat = IndexFormat.UInt32;
-        }
-        mesh.SetVertices(vertices);
-        mesh.SetUVs(0, uvs);
-        mesh.SetTriangles(triangles, 0);
-        mesh.RecalculateNormals();
-        mesh.RecalculateTangents();
-        mesh.RecalculateBounds();
-
-        GameObject go = new GameObject(name);
-        go.transform.SetParent(parent, true);
-        go.AddComponent<MeshFilter>().sharedMesh = mesh;
-        go.AddComponent<MeshRenderer>().sharedMaterial = material;
-        Undo.RegisterCreatedObjectUndo(go, "Generate Road Details");
     }
 
     private static Dictionary<int, RoadJunctionBuildData> CollectRoundaboutNodes(

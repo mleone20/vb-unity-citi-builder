@@ -616,11 +616,12 @@ public static class CityRenderer
         {
             if (block == null || block.vertices.Count < 3) continue;
 
-            // Frustum culling sul centro del blocco
+            // Frustum culling sull'ingombro del blocco (gli isolati grandi restano visibili anche col centro fuori vista)
             Vector3 center = block.GetCenter();
             if (frustum != null)
             {
-                Bounds bb = new Bounds(center, Vector3.one * 5f);
+                Bounds bb = new Bounds(block.vertices[0], Vector3.one * 5f);
+                for (int v = 1; v < block.vertices.Count; v++) bb.Encapsulate(block.vertices[v]);
                 if (!GeometryUtility.TestPlanesAABB(frustum, bb)) continue;
             }
 
@@ -695,8 +696,8 @@ public static class CityRenderer
             DrawBlockOpenSpaces(block);
         }
 
-        // Disegna centro blocco
-        Vector3 center = block.GetCenter();
+        // Disegna centro blocco (un punto interno: per gli isolati a C la media dei vertici cade fuori)
+        Vector3 center = block.vertices.Count > 4 ? CityPolygonFill.InteriorPoint(block.vertices) : block.GetCenter();
         Gizmos.color = blockColor;
         Gizmos.DrawCube(center, Vector3.one * 0.2f);
         if (isSelected || (showExtraDetails && distFromCamera < BLOCK_LABEL_MAX_DIST))
@@ -787,23 +788,8 @@ public static class CityRenderer
 
     private static void DrawFilledPolygon2D(List<Vector3> vertices, Color color)
     {
-        // Semplice triangolazione from center
-        if (vertices.Count < 3) return;
-
-        Vector3 center = Vector3.zero;
-        foreach (var v in vertices) center += v;
-        center /= vertices.Count;
-
-        Gizmos.color = color;
-        for (int i = 0; i < vertices.Count; i++)
-        {
-            Vector3 v1 = vertices[i];
-            Vector3 v2 = vertices[(i + 1) % vertices.Count];
-
-            // Draw thin triangle
-            Gizmos.DrawLine(center, v1);
-            Gizmos.DrawLine(center, v2);
-        }
+        // Riempimento triangolato (anche per isolati concavi o a ferro di cavallo).
+        DrawSolidBlockArea(vertices, color);
     }
 
     // ========== DISEGNO EDIFICI ==========
@@ -1008,29 +994,50 @@ public static class CityRenderer
     }
 
 #if UNITY_EDITOR
-    private static void DrawSolidBlockArea(List<Vector3> vertices, Color color)
-    {
-        if (vertices == null || vertices.Count < 3)
-        {
-            return;
-        }
+    private static void DrawSolidBlockArea(List<Vector3> vertices, Color color) => FillPolygon(vertices, color);
 
-        Color previous = Handles.color;
-        Handles.color = color;
-        Handles.DrawAAConvexPolygon(vertices.ToArray());
-        Handles.color = previous;
+    private static void DrawSolidLotArea(List<Vector3> vertices, Color color) => FillPolygon(vertices, color);
+
+    private sealed class FillEntry
+    {
+        public int count;
+        public Vector3 first;
+        public Vector3 last;
+        public Vector3[] triangles;
     }
 
-    private static void DrawSolidLotArea(List<Vector3> vertices, Color color)
+    private static readonly Dictionary<List<Vector3>, FillEntry> FillCache = new Dictionary<List<Vector3>, FillEntry>();
+    private static readonly Vector3[] TriangleBuffer = new Vector3[3];
+
+    /// <summary>
+    /// Riempie un poligono qualsiasi (convesso o no) triangolandolo; DrawAAConvexPolygon da solo
+    /// riempie male i poligoni concavi e li fa sembrare sovrapposti agli isolati vicini.
+    /// </summary>
+    private static void FillPolygon(List<Vector3> vertices, Color color)
     {
-        if (vertices == null || vertices.Count < 3)
+        if (vertices == null || vertices.Count < 3) return;
+        if (!FillCache.TryGetValue(vertices, out FillEntry entry) || entry.count != vertices.Count ||
+            entry.first != vertices[0] || entry.last != vertices[vertices.Count - 1])
         {
-            return;
+            if (FillCache.Count > 20000) FillCache.Clear();
+            entry = new FillEntry
+            {
+                count = vertices.Count, first = vertices[0], last = vertices[vertices.Count - 1],
+                triangles = CityPolygonFill.Triangles(vertices)
+            };
+            FillCache[vertices] = entry;
         }
 
         Color previous = Handles.color;
         Handles.color = color;
-        Handles.DrawAAConvexPolygon(vertices.ToArray());
+        Vector3[] triangles = entry.triangles;
+        for (int i = 0; i + 2 < triangles.Length; i += 3)
+        {
+            TriangleBuffer[0] = triangles[i];
+            TriangleBuffer[1] = triangles[i + 1];
+            TriangleBuffer[2] = triangles[i + 2];
+            Handles.DrawAAConvexPolygon(TriangleBuffer);
+        }
         Handles.color = previous;
     }
 #else
@@ -1110,7 +1117,7 @@ public static class CityRenderer
             }
 
             // Disegna centro etichettato
-            Vector3 center = block.GetCenter();
+            Vector3 center = CityPolygonFill.InteriorPoint(block.vertices);
             Handles.Label(center, $"Block {block.id} - {block.zoning}");
         }
     }

@@ -92,6 +92,65 @@ public sealed class RoadDetailGeometryTests
     }
 
     [Test]
+    public void NarrowFork_SidewalksStopAtTheOtherRoadAndCoverTheIsland()
+    {
+        // Due strade a 24°: i marciapiedi interni si incontrerebbero oltre metà tratto. Prima non venivano
+        // tagliati e attraversavano l'altra strada fino al nodo, incrociandosi a X.
+        var paths = new List<RoadDetailPath>
+        {
+            Path(40, 41, Avenue(), new Vector3(0, 0, -70), new Vector3(0, 0, 0)),
+            Path(41, 42, Street(), new Vector3(0, 0, 0), new Vector3(-12.5f, 0, 58.7f)),
+            Path(41, 43, Street(), new Vector3(0, 0, 0), new Vector3(12.5f, 0, 58.7f)),
+        };
+        RoadDetailResult result = RoadDetailGeometry.Build(paths);
+
+        foreach (RoadDetailMesh mesh in result.meshes)
+        {
+            if (mesh.kind != RoadDetailKind.Sidewalk) continue;
+            for (int t = 0; t < mesh.triangles.Count; t += 3)
+            {
+                Vector3 centre = (mesh.vertices[mesh.triangles[t]] + mesh.vertices[mesh.triangles[t + 1]] +
+                                  mesh.vertices[mesh.triangles[t + 2]]) / 3f;
+                foreach (RoadDetailPath path in paths)
+                    Assert.That(DistanceToPolyline(centre, path.points),
+                        Is.GreaterThan(path.section.roadWidth * 0.5f - 0.05f), "marciapiede sulla carreggiata");
+            }
+        }
+        Assert.That(SidewalkCovers(result, new Vector2(0f, 40f)), Is.True, "isola tra le due strade");
+        AssertTopFacesUp(result);
+    }
+
+    [Test]
+    public void Corner_InnerEdgeIsRoundedLikeTheCurb()
+    {
+        // Incrocio a 90° tra strade uguali: il bordo interno dell'angolo è un arco concentrico al cordolo
+        // (raggio r - s), non lo spigolo vivo delle due linee interne.
+        var paths = new List<RoadDetailPath>
+        {
+            Path(50, 51, Street(), new Vector3(0, 0, 0), new Vector3(0, 0, 70)),
+            Path(50, 52, Street(), new Vector3(0, 0, 0), new Vector3(70, 0, 0)),
+            Path(53, 50, Street(), new Vector3(-70, 0, 0), new Vector3(0, 0, 0)),
+            Path(54, 50, Street(), new Vector3(0, 0, -70), new Vector3(0, 0, 0)),
+        };
+        RoadDetailResult result = RoadDetailGeometry.Build(paths);
+
+        RoadCrossSection section = paths[0].section;
+        float hw = section.roadWidth * 0.5f, s = section.sidewalkWidth;
+        float r = Mathf.Min(section.curbRadius, s * 3f);
+        Assume.That(r, Is.GreaterThan(0.01f));
+        float innerRadius = Mathf.Max(r - s, 1f);
+        float edge = hw + s + innerRadius;
+        var centre = new Vector2(edge, edge);
+        Vector2 diagonal = new Vector2(1f, 1f).normalized;
+
+        Assert.That(SidewalkCovers(result, centre - diagonal * innerRadius * 1.15f), Is.True,
+            "la punta dello spigolo vivo ora è marciapiede: il bordo interno gira attorno al centro");
+        Assert.That(SidewalkCovers(result, centre - diagonal * innerRadius * 0.85f), Is.False,
+            "dentro l'arco interno c'è l'isolato, non marciapiede");
+        AssertTopFacesUp(result);
+    }
+
+    [Test]
     public void WideAndNarrowRoadsAtObtuseAngle_CornerHasNoGap()
     {
         // Il cordolo dell'avenue incontra quello della street oltre il nodo:
@@ -140,6 +199,11 @@ public sealed class RoadDetailGeometryTests
         config.ResetToManhattanDefaults();
         config.maxGenerationRadius = 700f;
         config.localStreetMaxRadius = 700f;
+        // Celle di 480 × 535 m: con "solo celle chiuse" ne servirebbero almeno 719 m di raggio.
+        config.onlyClosedCells = false;
+        // Il preset varia del 3% la spaziatura di ogni cella: con più celle per riga le street di celle vicine
+        // si sfalsano di qualche metro. Qui si controlla la griglia di base, quindi senza variazione.
+        config.blockSizeVariation = 0f;
         config.majorGridProfile = avenue;
         config.localAvenueProfile = avenue;
         config.localStreetProfile = street;

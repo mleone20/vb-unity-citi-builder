@@ -95,6 +95,16 @@ public sealed class GeNaRoadMeshSettings
     [Min(0)] public int terrainTexturePrototypeIndex;
     [Tooltip("Associazione tra RoadProfile City Builder e profilo/proprietà GeNa.")]
     public List<GeNaRoadProfileMapping> profileMappings = new List<GeNaRoadProfileMapping>();
+    [Tooltip("GeNa genera solo la carreggiata: aggiunge marciapiedi e cordoli dei tipi di strada " +
+             "(larghezza e materiali del marciapiede nel tipo di strada).")]
+    public bool generateSidewalks = true;
+    [Tooltip("Aggiunge anche la segnaletica del City Builder (corsie, strisce pedonali). " +
+             "Di solito il profilo GeNa ha già la sua.")]
+    public bool generateMarkings;
+    [Tooltip("Metri per lato di cui la carreggiata GeNa si allarga sotto il marciapiede (solo per i tipi di strada " +
+             "con marciapiede e senza larghezza sovrascritta): nasconde il bordo della texture GeNa sotto il cordolo. " +
+             "Marciapiedi, lotti e arredo restano dove sono.")]
+    [Range(0f, 1.5f)] public float sidewalkOverlap = 0.5f;
 }
 
 public sealed class RoadJunctionBuildData

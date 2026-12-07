@@ -29,6 +29,8 @@ public sealed class OpenSpaceScatter
     public string name = "Oggetti";
     public bool enabled = true;
     public List<GameObject> prefabs = new List<GameObject>();
+    [Tooltip("Dove guarda il davanti del prefab (muso, seduta...). Il City Builder usa +Z: con un altro asse il prefab viene ruotato al piazzamento.")]
+    public PrefabForward forward = PrefabForward.PlusZ;
     public OpenSpaceScatterPlacement placement = OpenSpaceScatterPlacement.Area;
 
     [Tooltip("Area: oggetti ogni 1000 m².")]
@@ -112,7 +114,7 @@ public sealed class OpenSpaceStyle
 /// Riempimento degli spazi aperti della città: parchi, cortili, lotti liberi, suolo degli isolati.
 /// Si assegna al CityManager.
 /// </summary>
-[CreateAssetMenu(fileName = "OpenSpaceSet", menuName = "City Builder/Open Space Set")]
+[CreateAssetMenu(fileName = "OpenSpaceSet", menuName = "City Builder/Avanzate/Open Space Set")]
 public class OpenSpaceSet : ScriptableObject
 {
     public int seed = 1;

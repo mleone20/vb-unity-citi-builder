@@ -3,7 +3,7 @@ using BSCCityBuilder.Core;
 
 namespace BSCCityBuilder.Generation
 {
-[CreateAssetMenu(fileName = "ScatterLayout", menuName = "City Builder/Layout Operations/Scatter")]
+[CreateAssetMenu(fileName = "ScatterLayout", menuName = "City Builder/Avanzate/Layout Operations/Scatter")]
 public class ScatterBlockLayoutOperation : BlockLayoutOperation
 {
     public override void Execute(BlockLayoutOperationContext context)

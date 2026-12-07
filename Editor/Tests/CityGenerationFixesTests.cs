@@ -179,13 +179,14 @@ public sealed class CityGenerationFixesTests
     public void FrontageLots_FaceInwardOnConcaveBlock()
     {
         cityData.globalRoadWidth = 2f;
-        // Blocco a L: la media dei vertici (16.7, 16.7) cade fuori dal poligono.
+        // Blocco a L: la media dei vertici (28, 28) cade fuori dal poligono. Bracci larghi 24 m: in uno
+        // stretto i lotti dei due lati opposti si sovrapporrebbero e il generatore ne terrebbe uno solo.
         var block = new CityBlock(1)
         {
             vertices = new List<Vector3>
             {
-                new Vector3(0f, 0f, 0f), new Vector3(40f, 0f, 0f), new Vector3(40f, 0f, 12f),
-                new Vector3(12f, 0f, 12f), new Vector3(12f, 0f, 40f), new Vector3(0f, 0f, 40f)
+                new Vector3(0f, 0f, 0f), new Vector3(60f, 0f, 0f), new Vector3(60f, 0f, 24f),
+                new Vector3(24f, 0f, 24f), new Vector3(24f, 0f, 60f), new Vector3(0f, 0f, 60f)
             }
         };
         ZoneType zone = CreateZone(CreatePrefab("Small House", new Vector2(4f, 4f)));
@@ -198,8 +199,8 @@ public sealed class CityGenerationFixesTests
         {
             Vector3 center = lots[i].buildingCenter;
             Assert.That(PointInPolygonXZ(center, block.vertices), Is.True);
-            // Lotti affacciati sul lato interno (40,12)->(12,12): stanno sotto z = 12.
-            if (center.x > 14f && center.z > 4f && center.z < 12f) alongInnerEdge = true;
+            // Lotti affacciati sul lato interno (60,24)->(24,24): stanno appena sotto z = 24.
+            if (center.x > 26f && center.z > 14f && center.z < 24f) alongInnerEdge = true;
         }
         Assert.That(alongInnerEdge, Is.True, "Il lato concavo deve ricevere lotti orientati verso l'interno.");
     }

@@ -7,7 +7,7 @@ namespace BSCCityBuilder.Plugins
 /// Il loader valida API, dipendenze, assembly importato e categorie consentite.
 /// </summary>
 [CreateAssetMenu(
-    menuName = "CityBuilder/Plugin Manifest",
+    menuName = "City Builder/Avanzate/Plugin Manifest",
     fileName = "CityPluginManifest",
     order = 202)]
 public class CityPluginManifest : ScriptableObject

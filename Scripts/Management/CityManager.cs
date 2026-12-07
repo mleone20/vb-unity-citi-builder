@@ -4,6 +4,7 @@ using BSCCityBuilder.Core;
 using BSCCityBuilder.Generation;
 using BSCCityBuilder.Rendering;
 using BSCCityBuilder.Config;
+using BSCCityBuilder.Streaming;
 
 namespace BSCCityBuilder.Management
 {
@@ -19,10 +20,14 @@ public class CityManager : MonoBehaviour
     [SerializeField] private CityConfig cityConfig;
     [SerializeField] private string roadMeshEngineId = "bsc.default-road-mesh";
     [SerializeField] private GeNaRoadMeshSettings geNaRoadMeshSettings = new GeNaRoadMeshSettings();
+    [Tooltip("Usa motore e impostazioni GeNa di questa città invece di quelli dello stile.")]
+    [SerializeField] private bool overrideStyleRoadMeshes;
     [Tooltip("Regole dell'arredo urbano (lampioni, semafori, alberi...) piazzato lungo i marciapiedi.")]
     [SerializeField] private StreetFurnitureSet streetFurnitureSet;
     [SerializeField] private OpenSpaceSet openSpaceSet;
     [SerializeField] private TrafficSet trafficSet;
+    [Tooltip("Celle di streaming della città (le scrive la cottura dello streaming).")]
+    [SerializeField] private CityStreamingIndex streamingIndex;
 
     [Header("Stato Editor")]
     [SerializeField] private BuildMode currentMode = BuildMode.Idle;
@@ -771,21 +776,66 @@ public class CityManager : MonoBehaviour
     public void SetCityData(CityData data) => cityData = data;
     public CityConfig GetCityConfig() => cityConfig;
     public void SetCityConfig(CityConfig config) => cityConfig = config;
-    public string GetRoadMeshEngineId() => roadMeshEngineId;
-    public void SetRoadMeshEngineId(string engineId) => roadMeshEngineId = engineId;
-    public StreetFurnitureSet GetStreetFurnitureSet() => streetFurnitureSet;
+    /// <summary>Motore e impostazioni GeNa vengono dallo stile (non dalla città).</summary>
+    public bool UsesStyleRoadMeshes
+    {
+        get
+        {
+            CityStyle style = GetStyle();
+            return !overrideStyleRoadMeshes && style != null && style.roadMeshes != null && style.roadMeshes.defined;
+        }
+    }
+    public bool GetOverrideStyleRoadMeshes() => overrideStyleRoadMeshes;
+    public void SetOverrideStyleRoadMeshes(bool value) => overrideStyleRoadMeshes = value;
+    /// <summary>Asset da registrare per Undo/SetDirty quando cambiano motore o impostazioni GeNa.</summary>
+    public Object GetRoadMeshSettingsOwner() => UsesStyleRoadMeshes ? (Object)GetStyle() : this;
+    /// <summary>Valori propri della città (override, o origine della migrazione verso lo stile).</summary>
+    public string GetLocalRoadMeshEngineId() => roadMeshEngineId;
+    public GeNaRoadMeshSettings GetLocalGeNaRoadMeshSettings() =>
+        geNaRoadMeshSettings ?? (geNaRoadMeshSettings = new GeNaRoadMeshSettings());
+
+    public string GetRoadMeshEngineId() => UsesStyleRoadMeshes ? GetStyle().roadMeshes.engineId : roadMeshEngineId;
+    public void SetRoadMeshEngineId(string engineId)
+    {
+        if (UsesStyleRoadMeshes) GetStyle().roadMeshes.engineId = engineId;
+        else roadMeshEngineId = engineId;
+    }
+    /// <summary>Stile della città (la palette del CityData, se è uno stile).</summary>
+    public CityStyle GetStyle() => cityData != null ? cityData.GetPalette() as CityStyle : null;
+
+    // Arredo, spazi aperti e traffico vengono dallo stile; i campi del manager restano come
+    // fallback per le città create prima degli stili.
+    public StreetFurnitureSet GetStreetFurnitureSet()
+    {
+        CityStyle style = GetStyle();
+        return style != null && style.streetFurniture != null ? style.streetFurniture : streetFurnitureSet;
+    }
     public void SetStreetFurnitureSet(StreetFurnitureSet set) => streetFurnitureSet = set;
-    public OpenSpaceSet GetOpenSpaceSet() => openSpaceSet;
+    public OpenSpaceSet GetOpenSpaceSet()
+    {
+        CityStyle style = GetStyle();
+        return style != null && style.openSpace != null ? style.openSpace : openSpaceSet;
+    }
     public void SetOpenSpaceSet(OpenSpaceSet set) => openSpaceSet = set;
-    public TrafficSet GetTrafficSet() => trafficSet;
+    public TrafficSet GetTrafficSet()
+    {
+        CityStyle style = GetStyle();
+        return style != null && style.traffic != null ? style.traffic : trafficSet;
+    }
     public void SetTrafficSet(TrafficSet set) => trafficSet = set;
+    public CityStreamingIndex GetStreamingIndex() => streamingIndex;
+    public void SetStreamingIndex(CityStreamingIndex index) => streamingIndex = index;
+    public StreetFurnitureSet GetLegacyStreetFurnitureSet() => streetFurnitureSet;
+    public OpenSpaceSet GetLegacyOpenSpaceSet() => openSpaceSet;
+    public TrafficSet GetLegacyTrafficSet() => trafficSet;
     public GeNaRoadMeshSettings GetGeNaRoadMeshSettings()
     {
-        if (geNaRoadMeshSettings == null)
+        if (UsesStyleRoadMeshes)
         {
-            geNaRoadMeshSettings = new GeNaRoadMeshSettings();
+            CityRoadMeshStyle roadMeshes = GetStyle().roadMeshes;
+            return roadMeshes.geNa ?? (roadMeshes.geNa = new GeNaRoadMeshSettings());
         }
-        return geNaRoadMeshSettings;
+        return GetLocalGeNaRoadMeshSettings();
     }
 
     public bool GetShowRoadVisualization() => showRoadVisualization;
@@ -852,6 +902,26 @@ public class CityManager : MonoBehaviour
 #if UNITY_EDITOR
         if (cityData != null) UnityEditor.EditorUtility.SetDirty(cityData);
 #endif
+    }
+
+    /// <summary>
+    /// Svuota la città prima di una nuova generazione, senza conferma, e azzera gli indici della modifica in blocco:
+    /// altrimenti i nuovi segmenti, che riusano gli ID dei nodi da 0, verrebbero scambiati per quelli vecchi.
+    /// </summary>
+    public void ClearForRegeneration()
+    {
+        if (cityData == null) return;
+#if UNITY_EDITOR
+        RecordCityDataUndo("Rigenera città");
+#endif
+        cityData.Clear();
+        if (bulkEditDepth > 0) bulkSegmentsByPair = new Dictionary<ulong, CitySegment>();
+        InvalidateBulkNodeSpatialIndex();
+        selectedNodeID = -1;
+        selectedSegmentID = -1;
+        selectedBlockID = -1;
+        selectedLotID = -1;
+        MarkCityDataDirty();
     }
 
     public void InvalidateBulkNodeSpatialIndex()

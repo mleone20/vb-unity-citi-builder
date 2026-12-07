@@ -65,6 +65,16 @@ public class AmericanFullProcessPlugin : ICityProcessPlugin, ICityProcessPluginE
             return total;
         }
 
+        // La generazione sostituisce la rete: senza svuotare, nodi e strade si sommerebbero a quelli di prima.
+        // (Da CityGenerationPipelineHost.GenerateAll la città è già vuota; questo copre le chiamate dirette.)
+        if (context.manager.GetCityData() == cityData) context.manager.ClearForRegeneration();
+        else
+        {
+            Undo.RecordObject(cityData, "American Full Process Generate All");
+            cityData.Clear();
+        }
+        EditorUtility.SetDirty(cityData);
+
         context.config = cfg;
         context.cityData = cityData;
         total.Merge(CityGenerationPipelineHost.ExecutePipeline(context, CreatePipelineSteps(context)));

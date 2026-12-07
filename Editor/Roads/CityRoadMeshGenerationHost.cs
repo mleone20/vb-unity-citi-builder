@@ -5,6 +5,7 @@ using BSCCityBuilder.Core;
 using BSCCityBuilder.Generation;
 using BSCCityBuilder.Management;
 using BSCCityBuilder.Rendering;
+using BSCCityBuilder.Editor.Tools;
 
 namespace BSCCityBuilder.Editor.Roads
 {
@@ -14,6 +15,7 @@ public static class CityRoadMeshGenerationHost
 
     public static string GetActiveEngineId(CityManager manager)
     {
+        CityStyleUtility.EnsureRoadMeshesInStyle(manager);
         string id = manager != null ? manager.GetRoadMeshEngineId() : null;
         return string.IsNullOrWhiteSpace(id) ? "bsc.default-road-mesh" : id;
     }
@@ -24,9 +26,11 @@ public static class CityRoadMeshGenerationHost
         {
             return;
         }
-        Undo.RecordObject(manager, "Set Road Mesh Engine");
+        CityStyleUtility.EnsureRoadMeshesInStyle(manager);
+        Object owner = manager.GetRoadMeshSettingsOwner();
+        Undo.RecordObject(owner, "Set Road Mesh Engine");
         manager.SetRoadMeshEngineId(engineId);
-        EditorUtility.SetDirty(manager);
+        EditorUtility.SetDirty(owner);
     }
 
     public static RoadMeshBuildResult Build(CityManager manager)
@@ -50,6 +54,8 @@ public static class CityRoadMeshGenerationHost
     {
         RoadNetworkBuildRequest request = CreateRequest(manager);
         IRoadMeshGenerationEngine engine = CityRoadMeshEngineRegistry.Create(GetActiveEngineId(manager));
+        // Il suolo degli isolati è generato con le strade ma vive in un oggetto a parte.
+        BlockGroundBuilder.Clear(manager);
         return request != null && engine != null && engine.Clear(request);
     }
 
@@ -61,6 +67,7 @@ public static class CityRoadMeshGenerationHost
             return null;
         }
 
+        CityStyle style = manager.GetStyle();
         var paths = new List<RoadPathBuildData>();
         foreach (CitySegment segment in data.segments)
         {
@@ -121,6 +128,8 @@ public static class CityRoadMeshGenerationHost
                 continue;
             }
             CityRoundaboutSettings roundabout = node.roundabout ?? new CityRoundaboutSettings();
+            // Con uno stile il materiale dell'isola viene solo dalla tavolozza; il campo del nodo vale per le città senza stile.
+            Material islandMaterial = style != null ? style.roundaboutIslandMaterial : roundabout.islandMaterial;
             junctions.Add(new RoadJunctionBuildData
             {
                 nodeId = node.id,
@@ -132,7 +141,7 @@ public static class CityRoadMeshGenerationHost
                 roundaboutIslandRadius = roundabout.islandRadius,
                 roundaboutCarriagewayWidth = roundabout.carriagewayWidth,
                 roundaboutResolution = roundabout.resolution,
-                roundaboutIslandMaterial = roundabout.islandMaterial,
+                roundaboutIslandMaterial = islandMaterial,
                 generateRoundaboutIsland = roundabout.generateIsland
             });
         }

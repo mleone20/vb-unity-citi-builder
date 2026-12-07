@@ -13,7 +13,7 @@ public class LLMClientSettingsWindow : EditorWindow
     private string model;
     private string apiKey;
 
-    [MenuItem("Tools/City Builder/LLM Settings")]
+    [MenuItem("Tools/City Builder/Avanzate/LLM Settings", false, 201)]
     public static void ShowWindow()
     {
         LLMClientSettingsWindow window = GetWindow<LLMClientSettingsWindow>("LLM Settings");

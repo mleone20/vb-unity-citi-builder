@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -51,17 +51,28 @@ public sealed class GeNaRoadMeshGenerationEngine :
         public readonly List<RoadPathBuildData> paths = new List<RoadPathBuildData>();
     }
 
-    private sealed class MixedJunctionArm
+    /// <summary>Incrocio tra tipi di strada diversi: contorno dell'asfalto e punti in cui fermare le strade.</summary>
+    private sealed class MixedJunctionPlan
     {
-        public RoadPathBuildData path;
-        public Vector3 direction;
-        public float width;
+        public RoadJunctionBuildData junction;
+        public RoadPathBuildData dominant;
+        public EffectiveRoadSettings dominantSettings;
+        public List<Vector2> outline;
+        /// <summary>
+        /// Solo per le svolte a due strade: i due bordi dell'asfalto da un ramo all'altro (relativi al nodo).
+        /// L'angolo diventa un pezzo di strada con le UV di GeNa, non una toppa d'incrocio.
+        /// </summary>
+        public List<Vector2> bendSideA, bendSideB;
+        public readonly List<(int segmentId, bool atStart, float distance)> trims =
+            new List<(int, bool, float)>();
     }
 
     private sealed class EffectiveRoadSettings
     {
         public UnityEngine.Object roadProfile;
         public float width;
+        /// <summary>Allargamento per lato sotto il marciapiede, già compreso in <see cref="width"/>.</summary>
+        public float sidewalkOverlap;
         public bool smoothSpline;
         public float smoothStrength;
         public bool levelIntersectionTangents;
@@ -134,6 +145,16 @@ public sealed class GeNaRoadMeshGenerationEngine :
             return BuildMultipleProfileGroups(request, validPaths, settings);
         }
 
+        // Incroci e svolte nette (gli angoli di un isolato): le strade si fermano prima del nodo e una
+        // superficie raccordata come il marciapiede copre il nodo. Con più tipi di strada lo fa
+        // BuildMultipleProfileGroups prima di dividere i gruppi.
+        var bendPlans = new List<MixedJunctionPlan>();
+        if (!isProfileGroupBuild)
+        {
+            bendPlans = PlanMixedJunctions(request, validPaths, settings, onlyMixedProfiles: false);
+            validPaths = TrimPathsAtMixedJunctions(validPaths, bendPlans, result);
+        }
+
         List<RoundaboutRing> roundaboutRings;
         validPaths = PrepareRoundabouts(validPaths, request, out roundaboutRings, result);
 
@@ -160,7 +181,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             outputRoot = new GameObject(isProfileGroupBuild
                 ? profileGroupOutputName + " - Building"
                 : BuildingOutputName);
-            Undo.RegisterCreatedObjectUndo(outputRoot, "Generate GeNa Roads");
+            CityGeneratedUndo.RegisterCreated(outputRoot, "Generate GeNa Roads");
             outputRoot.transform.SetParent(request.outputParent, false);
             RoadMeshGeneratedOutput marker = outputRoot.AddComponent<RoadMeshGeneratedOutput>();
             marker.Initialize(EngineId);
@@ -181,8 +202,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
             SetProperty(spline, "SmoothIntersections", false);
 
             splineObject = spline.gameObject;
-            Undo.RegisterCreatedObjectUndo(splineObject, "Create GeNa Road Spline");
-            Undo.SetTransformParent(
+            CityGeneratedUndo.RegisterCreated(splineObject, "Create GeNa Road Spline");
+            CityGeneratedUndo.SetParent(
                 splineObject.transform,
                 outputRoot.transform,
                 "Parent GeNa Road Spline");
@@ -209,12 +230,17 @@ public sealed class GeNaRoadMeshGenerationEngine :
             SetProperty(roadExtension, "CastShadows", effective.castShadows);
             SetProperty(roadExtension, "ReceiveShadows", effective.receiveShadows);
             ApplyRoadProfile(roadExtension, roadExtensionType, effective.roadProfile);
+            // Senza profilo scelto GeNa usa il suo predefinito: gli angoli prendono l'asfalto d'incrocio da lì,
+            // non il materiale del tipo di strada (diverso, si vedrebbe come una toppa).
+            var usedProfile = roadExtensionType.GetProperty("RoadProfile")?.GetValue(roadExtension, null)
+                as UnityEngine.Object;
+            foreach (MixedJunctionPlan plan in bendPlans)
+                if (plan.dominantSettings.roadProfile == null) plan.dominantSettings.roadProfile = usedProfile;
 
             MethodInfo createNode = FindMethodWithRequiredPrefix(
                 splineType, "CreateNewNode", typeof(Vector3));
             MethodInfo addCurve = FindMethodWithRequiredPrefix(
                 splineType, "AddCurve", null, null);
-            MethodInfo smoothSpline = FindMethodWithRequiredPrefix(splineType, "Smooth");
             MethodInfo updateSpline = FindParameterlessMethod(splineType, "UpdateSpline");
             MethodInfo refreshNodeCurves = FindParameterlessMethod(
                 splineType, "RefreshNodeToCurveDictionary");
@@ -227,13 +253,18 @@ public sealed class GeNaRoadMeshGenerationEngine :
             var endpointNodes = new Dictionary<int, object>();
             var controlOverrides = new List<CurveControlOverride>();
             int curvesCreated = 0;
+            // I tratti dritti restano dritti, sull'asse dei segmenti (marciapiedi, cordoli e lotti lo seguono).
+            // Dove si incontrano solo due strade dritte la spline non passa per il nodo: i due tratti si fermano
+            // poco prima e una curva corta raccorda l'angolo.
+            Dictionary<int, float> cuts = CornerCuts(
+                CollectCornerDirections(validPaths, roundaboutRings), CornerCutLength(effective));
+            var cornerEnds = new Dictionary<int, List<(object node, Vector3 point, Vector3 vertex)>>();
             foreach (RoadPathBuildData path in validPaths)
             {
-                object previous = GetOrCreateEndpoint(
-                    endpointNodes, path.startNodeId, path.points[0], spline, createNode);
-
                 if (path.hasBezierControls)
                 {
+                    object previous = GetOrCreateEndpoint(
+                        endpointNodes, path.startNodeId, path.points[0], spline, createNode);
                     object next = GetOrCreateEndpoint(
                         endpointNodes,
                         path.endNodeId,
@@ -251,19 +282,53 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 }
                 else
                 {
-                    for (int i = 1; i < path.points.Count; i++)
+                    int last = path.points.Count - 1;
+                    var points = new List<Vector3>(path.points);
+                    bool cutStart = CornerCut(path, true, cuts, out Vector3 startPoint);
+                    bool cutEnd = CornerCut(path, false, cuts, out Vector3 endPoint);
+                    Vector3 startVertex = points[0], endVertex = points[last];
+                    if (cutStart) points[0] = startPoint;
+                    if (cutEnd) points[last] = endPoint;
+
+                    object previous = cutStart
+                        ? CornerEnd(cornerEnds, path.startNodeId, startPoint, startVertex, spline, createNode)
+                        : GetOrCreateEndpoint(endpointNodes, path.startNodeId, points[0], spline, createNode);
+                    for (int i = 1; i <= last; i++)
                     {
-                        bool isLast = i == path.points.Count - 1;
-                        object next = isLast
-                            ? GetOrCreateEndpoint(
-                                endpointNodes, path.endNodeId, path.points[i], spline, createNode)
-                            : InvokeWithOptionalArguments(createNode, spline, path.points[i]);
-                        InvokeWithOptionalArguments(addCurve, spline, previous, next);
+                        object next = i < last
+                            ? InvokeWithOptionalArguments(createNode, spline, points[i])
+                            : cutEnd
+                                ? CornerEnd(cornerEnds, path.endNodeId, endPoint, endVertex, spline, createNode)
+                                : GetOrCreateEndpoint(endpointNodes, path.endNodeId, points[i], spline, createNode);
+                        object curve = InvokeWithOptionalArguments(addCurve, spline, previous, next);
+                        Vector3 chord = points[i] - points[i - 1];
+                        controlOverrides.Add(new CurveControlOverride
+                        {
+                            curve = curve,
+                            controlPointA = points[i - 1] + chord / 3f,
+                            controlPointB = points[i] - chord / 3f
+                        });
                         previous = next;
                         curvesCreated++;
                     }
                 }
                 result.roadsGenerated++;
+            }
+
+            // Raccordi: una curva tra i due tratti che si fermano prima dell'angolo, con le maniglie verso il nodo.
+            foreach (KeyValuePair<int, List<(object node, Vector3 point, Vector3 vertex)>> pair in cornerEnds)
+            {
+                if (pair.Value.Count != 2) continue; // non succede: CornerCuts decide per nodo, non per tratto
+                CornerControls(pair.Value[0].point, pair.Value[0].vertex, pair.Value[1].point,
+                    out Vector3 controlA, out Vector3 controlB);
+                object curve = InvokeWithOptionalArguments(addCurve, spline, pair.Value[0].node, pair.Value[1].node);
+                controlOverrides.Add(new CurveControlOverride
+                {
+                    curve = curve,
+                    controlPointA = controlA,
+                    controlPointB = controlB
+                });
+                curvesCreated++;
             }
 
             curvesCreated += AddRoundaboutCurves(
@@ -279,21 +344,9 @@ public sealed class GeNaRoadMeshGenerationEngine :
             // via API venga processata con la cache dell'editor ancora vuota.
             refreshNodeCurves?.Invoke(spline, null);
 
-            if (effective.smoothSpline)
-            {
-                if (smoothSpline == null)
-                {
-                    throw new MissingMethodException(
-                        "Lo smoothing è attivo ma la versione installata di GeNa non espone Smooth.");
-                }
-
-                float smoothStrength = effective.smoothStrength;
-                SetProperty(spline, "SmoothStrength", smoothStrength);
-                InvokeWithOptionalArguments(smoothSpline, spline);
-            }
-
-            // Global smoothing makes chains continuous, but City Builder's
-            // explicit cubic Bezier handles are authoritative for curved roads.
+            // Niente Smooth di GeNa: arrotonda l'intera catena di curve e sposta l'asfalto fuori
+            // dall'asse dei segmenti (fino a metri su un anello). Ogni curva ha le sue maniglie:
+            // dritte, Bezier del City Builder, archi delle rotatorie, raccordi agli angoli.
             ApplyCurveControlOverrides(controlOverrides);
             refreshNodeCurves?.Invoke(spline, null);
             if (effective.levelIntersectionTangents)
@@ -314,6 +367,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             // UpdateSpline already calls PreExecute/Execute for active extensions.
             // Calling the extension again creates the complete road mesh twice.
             updateSpline.Invoke(spline, null);
+            LowerRoadSurface(spline, updateSpline, outputRoot, validPaths, result);
 
             int generatedMeshCount = CountGeneratedMeshes(outputRoot);
             if (generatedMeshCount == 0)
@@ -336,7 +390,13 @@ public sealed class GeNaRoadMeshGenerationEngine :
             }
             else
             {
-                AddWidthWarning(validPaths, width, result);
+                AddWidthWarning(validPaths, width - 2f * effective.sidewalkOverlap, result);
+                if (effective.sidewalkOverlap > 0f)
+                {
+                    result.messages.Add(
+                        "Carreggiata GeNa allargata di " + effective.sidewalkOverlap.ToString("0.##") +
+                        " m per lato sotto il marciapiede.");
+                }
             }
             if (!isProfileGroupBuild)
             {
@@ -350,7 +410,11 @@ public sealed class GeNaRoadMeshGenerationEngine :
 
             if (!isProfileGroupBuild)
             {
+                int bends = BuildMixedJunctionSurfaces(bendPlans, outputRoot.transform, result);
+                if (bends > 0)
+                    result.messages.Add(bends + " incroci e angoli costruiti raccordati al cordolo.");
                 ClearExistingOutput(request, outputRoot);
+                AddCityDetails(request, outputRoot, settings, result);
             }
             outputRoot.name = isProfileGroupBuild ? profileGroupOutputName : OutputName;
             result.outputRoot = outputRoot;
@@ -358,6 +422,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             if (request.sourceManager != null)
             {
                 EditorUtility.SetDirty(request.sourceManager);
+                EditorUtility.SetDirty(request.sourceManager.GetRoadMeshSettingsOwner());
             }
             Undo.CollapseUndoOperations(undoGroup);
             return result;
@@ -368,17 +433,64 @@ public sealed class GeNaRoadMeshGenerationEngine :
             if (splineObject != null &&
                 (outputRoot == null || !splineObject.transform.IsChildOf(outputRoot.transform)))
             {
-                Undo.DestroyObjectImmediate(splineObject);
+                CityGeneratedUndo.Destroy(splineObject);
             }
             if (outputRoot != null)
             {
-                Undo.DestroyObjectImmediate(outputRoot);
+                CityGeneratedUndo.Destroy(outputRoot);
             }
             result.outputRoot = null;
             result.succeeded = false;
             result.messages.Add("Errore GeNa: " + Unwrap(exception).Message);
             Undo.CollapseUndoOperations(undoGroup);
             return result;
+        }
+    }
+
+    /// <summary>
+    /// GeNa genera solo la carreggiata: marciapiedi, cordoli (ed eventualmente segnaletica) vengono
+    /// dalla geometria del City Builder, con larghezze e materiali dei tipi di strada.
+    /// </summary>
+    private static void AddCityDetails(RoadNetworkBuildRequest request, GameObject outputRoot,
+        GeNaRoadMeshSettings settings, RoadMeshBuildResult result)
+    {
+        if (outputRoot == null || settings == null || (!settings.generateSidewalks && !settings.generateMarkings))
+        {
+            return;
+        }
+        int created;
+        if (settings.generateSidewalks)
+        {
+            created = DefaultRoadMeshGenerationEngine.BuildDetailObjects(
+                request, outputRoot.transform, result, settings.generateMarkings);
+        }
+        else
+        {
+            // Solo segnaletica: si escludono marciapiedi e cordoli dopo la costruzione.
+            created = DefaultRoadMeshGenerationEngine.BuildDetailObjects(
+                request, outputRoot.transform, result, true);
+            Transform details = outputRoot.transform.Find("RoadDetails");
+            if (details != null)
+            {
+                for (int i = details.childCount - 1; i >= 0; i--)
+                {
+                    Transform child = details.GetChild(i);
+                    if (child.name.StartsWith(RoadDetailKind.Sidewalk.ToString()) ||
+                        child.name.StartsWith(RoadDetailKind.Curb.ToString()))
+                    {
+                        UnityEngine.Object.DestroyImmediate(child.gameObject);
+                        created--;
+                    }
+                }
+            }
+        }
+        if (created > 0)
+        {
+            result.messages.Add("Marciapiedi e dettagli del City Builder: " + created + " oggetti.");
+        }
+        else if (settings.generateSidewalks)
+        {
+            result.messages.Add("Nessun marciapiede generato: i tipi di strada non hanno larghezza o materiale del marciapiede.");
         }
     }
 
@@ -397,10 +509,13 @@ public sealed class GeNaRoadMeshGenerationEngine :
         GeNaRoadMeshSettings settings)
     {
         var result = new RoadMeshBuildResult();
+        // Agli incroci tra tipi diversi le strade si fermano al bordo della superficie d'incrocio.
+        List<MixedJunctionPlan> mixedPlans = PlanMixedJunctions(request, validPaths, settings);
+        List<RoadPathBuildData> groupPaths = TrimPathsAtMixedJunctions(validPaths, mixedPlans, result);
         var groups = new List<RoadProfileGroup>();
-        for (int i = 0; i < validPaths.Count; i++)
+        for (int i = 0; i < groupPaths.Count; i++)
         {
-            RoadPathBuildData path = validPaths[i];
+            RoadPathBuildData path = groupPaths[i];
             RoadProfileGroup group = groups.FirstOrDefault(item =>
                 ReferenceEquals(item.profile, path.profile));
             if (group == null)
@@ -418,7 +533,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
         try
         {
             outputRoot = new GameObject(BuildingOutputName);
-            Undo.RegisterCreatedObjectUndo(outputRoot, "Generate GeNa Roads By Profile");
+            CityGeneratedUndo.RegisterCreated(outputRoot, "Generate GeNa Roads By Profile");
             outputRoot.transform.SetParent(request.outputParent, false);
             outputRoot.AddComponent<RoadMeshGeneratedOutput>().Initialize(EngineId);
 
@@ -472,8 +587,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 }
             }
 
-            int mixedJunctionCount = BuildMixedProfileJunctionSurfaces(
-                request, validPaths, settings, outputRoot.transform, result);
+            int mixedJunctionCount = BuildMixedJunctionSurfaces(
+                mixedPlans, outputRoot.transform, result);
             int meshCount = CountGeneratedMeshes(outputRoot);
             if (meshCount == 0)
             {
@@ -485,6 +600,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             result.roadsGenerated = CollectValidPaths(request.paths).Count;
             result.junctionsGenerated = CountJunctions(request);
             ClearExistingOutput(request, outputRoot);
+            AddCityDetails(request, outputRoot, settings, result);
             outputRoot.name = OutputName;
             result.outputRoot = outputRoot;
             result.succeeded = true;
@@ -495,11 +611,12 @@ public sealed class GeNaRoadMeshGenerationEngine :
             {
                 result.messages.Add(
                     mixedJunctionCount +
-                    " incroci tra profili diversi coperti con una superficie di giunzione senza interrompere le spline.");
+                    " incroci tra tipi di strada diversi costruiti con angoli raccordati al cordolo.");
             }
             if (request.sourceManager != null)
             {
                 EditorUtility.SetDirty(request.sourceManager);
+                EditorUtility.SetDirty(request.sourceManager.GetRoadMeshSettingsOwner());
             }
             Undo.CollapseUndoOperations(undoGroup);
             return result;
@@ -509,7 +626,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             Debug.LogException(exception);
             if (outputRoot != null)
             {
-                Undo.DestroyObjectImmediate(outputRoot);
+                CityGeneratedUndo.Destroy(outputRoot);
             }
             result.outputRoot = null;
             result.succeeded = false;
@@ -553,18 +670,18 @@ public sealed class GeNaRoadMeshGenerationEngine :
             }
             if (!changed && manager != null)
             {
-                Undo.RecordObject(manager, "Add GeNa Road Profile Mappings");
+                Undo.RecordObject(manager.GetRoadMeshSettingsOwner(), "Add GeNa Road Profile Mappings");
             }
             settings.profileMappings.Add(CreateProfileMapping(profile, settings));
             changed = true;
         }
         if (changed && manager != null)
         {
-            EditorUtility.SetDirty(manager);
+            EditorUtility.SetDirty(manager.GetRoadMeshSettingsOwner());
         }
     }
 
-    private static GeNaRoadProfileMapping CreateProfileMapping(
+    internal static GeNaRoadProfileMapping CreateProfileMapping(
         RoadProfile profile,
         GeNaRoadMeshSettings settings)
     {
@@ -637,7 +754,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             {
                 if (!changed)
                 {
-                    Undo.RecordObject(manager, "Synchronize GeNa Road Profile Mappings");
+                    Undo.RecordObject(manager.GetRoadMeshSettingsOwner(), "Synchronize GeNa Road Profile Mappings");
                 }
                 settings.profileMappings.Add(CreateProfileMapping(profiles[i], settings));
                 changed = true;
@@ -645,7 +762,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
         }
         if (changed)
         {
-            EditorUtility.SetDirty(manager);
+            EditorUtility.SetDirty(manager.GetRoadMeshSettingsOwner());
         }
     }
 
@@ -662,6 +779,41 @@ public sealed class GeNaRoadMeshGenerationEngine :
     }
 
     private static EffectiveRoadSettings ResolveRoadSettings(
+        GeNaRoadMeshSettings settings,
+        GeNaRoadProfileMapping mapping,
+        IReadOnlyList<RoadPathBuildData> paths)
+    {
+        EffectiveRoadSettings effective = ResolveBaseRoadSettings(settings, mapping, paths);
+        bool overridden = mapping != null ? mapping.overrideRoadWidth : settings.overrideRoadWidth;
+        effective.sidewalkOverlap = SidewalkOverlapFor(settings, paths, overridden);
+        effective.width += 2f * effective.sidewalkOverlap;
+        return effective;
+    }
+
+    /// <summary>
+    /// GeNa disegna un bordo chiaro lungo la carreggiata: se il City Builder aggiunge i marciapiedi,
+    /// la carreggiata si allarga di poco sotto il cordolo così quel bordo resta coperto.
+    /// </summary>
+    internal static float SidewalkOverlapFor(
+        GeNaRoadMeshSettings settings,
+        IReadOnlyList<RoadPathBuildData> paths,
+        bool widthOverridden)
+    {
+        if (settings == null || !settings.generateSidewalks || widthOverridden || paths == null) return 0f;
+        float overlap = Mathf.Clamp(settings.sidewalkOverlap, 0f, 1.5f);
+        if (overlap <= 0f) return 0f;
+        // Tutti i tratti della spline devono avere il marciapiede: altrimenti l'asfalto in più resterebbe scoperto.
+        bool any = false;
+        foreach (RoadPathBuildData path in paths)
+        {
+            if (path == null) continue;
+            if (path.profile == null || !path.profile.HasSidewalks) return 0f;
+            any = true;
+        }
+        return any ? overlap : 0f;
+    }
+
+    private static EffectiveRoadSettings ResolveBaseRoadSettings(
         GeNaRoadMeshSettings settings,
         GeNaRoadProfileMapping mapping,
         IReadOnlyList<RoadPathBuildData> paths)
@@ -726,16 +878,21 @@ public sealed class GeNaRoadMeshGenerationEngine :
         };
     }
 
-    private static int BuildMixedProfileJunctionSurfaces(
+    /// <param name="onlyMixedProfiles">
+    /// true: solo gli incroci tra tipi di strada diversi. false: tutti gli incroci a tre o più rami, così l'asfalto
+    /// segue sempre il raccordo del cordolo (gli incroci di GeNa hanno un raccordo loro e lasciano scoperto il
+    /// suolo tra asfalto e marciapiede).
+    /// </param>
+    private static List<MixedJunctionPlan> PlanMixedJunctions(
         RoadNetworkBuildRequest request,
         IReadOnlyList<RoadPathBuildData> paths,
         GeNaRoadMeshSettings settings,
-        Transform parent,
-        RoadMeshBuildResult result)
+        bool onlyMixedProfiles = true)
     {
-        if (request == null || request.junctions == null || paths == null || parent == null)
+        var plans = new List<MixedJunctionPlan>();
+        if (request == null || request.junctions == null || paths == null)
         {
-            return 0;
+            return plans;
         }
 
         var pathsById = new Dictionary<int, RoadPathBuildData>();
@@ -744,11 +901,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
             if (paths[i] != null) pathsById[paths[i].segmentId] = paths[i];
         }
 
-        GameObject patchRoot = null;
-        int generated = 0;
-        for (int junctionIndex = 0; junctionIndex < request.junctions.Count; junctionIndex++)
+        foreach (RoadJunctionBuildData junction in request.junctions)
         {
-            RoadJunctionBuildData junction = request.junctions[junctionIndex];
             if (junction == null || junction.connectedSegmentIds == null ||
                 junction.connectedSegmentIds.Count < 3 ||
                 junction.IsRoundabout(junction.connectedSegmentIds.Count))
@@ -756,73 +910,338 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 continue;
             }
 
-            var arms = new List<MixedJunctionArm>();
+            var inputs = new List<MixedJunctionArmInput>();
+            var armPaths = new List<RoadPathBuildData>();
             var profiles = new List<RoadProfile>();
             RoadPathBuildData dominant = null;
-            for (int i = 0; i < junction.connectedSegmentIds.Count; i++)
+            foreach (int segmentId in junction.connectedSegmentIds)
             {
-                if (!pathsById.TryGetValue(junction.connectedSegmentIds[i], out RoadPathBuildData path) ||
+                if (!pathsById.TryGetValue(segmentId, out RoadPathBuildData path) ||
+                    (path.startNodeId == junction.nodeId && path.endNodeId == junction.nodeId) ||
                     !TryGetJunctionDirection(path, junction.nodeId, out Vector3 direction))
                 {
                     continue;
                 }
 
-                GeNaRoadProfileMapping mapping = FindProfileMapping(settings, path.profile);
                 EffectiveRoadSettings effective = ResolveRoadSettings(
-                    settings, mapping, new[] { path });
-                arms.Add(new MixedJunctionArm
+                    settings, FindProfileMapping(settings, path.profile), new[] { path });
+                RoadProfile profile = path.profile;
+                inputs.Add(new MixedJunctionArmInput
                 {
-                    path = path,
-                    direction = direction,
-                    width = Mathf.Max(0.5f, effective.width)
+                    direction = new Vector2(direction.x, direction.z).normalized,
+                    curbHalfWidth = Mathf.Max(0.25f, path.width * 0.5f),
+                    overlap = effective.sidewalkOverlap,
+                    curbRadius = profile != null ? Mathf.Max(0f, profile.curbRadius) : 0f,
+                    sidewalkWidth = profile != null ? Mathf.Max(0f, profile.sidewalkWidth) : 0f,
+                    length = PolylineLength(path.points)
                 });
-                if (!profiles.Any(profile => ReferenceEquals(profile, path.profile)))
-                {
-                    profiles.Add(path.profile);
-                }
-                if (dominant == null || IsHigherPriority(path, dominant))
-                {
-                    dominant = path;
-                }
+                armPaths.Add(path);
+                if (!profiles.Any(item => ReferenceEquals(item, profile))) profiles.Add(profile);
+                if (dominant == null || IsHigherPriority(path, dominant)) dominant = path;
             }
 
-            if (arms.Count < 3 || profiles.Count < 2 || dominant == null)
+            if (inputs.Count < 3 || (onlyMixedProfiles && profiles.Count < 2) || dominant == null)
             {
                 continue;
             }
 
-            GeNaRoadProfileMapping dominantMapping = FindProfileMapping(settings, dominant.profile);
-            EffectiveRoadSettings dominantSettings = ResolveRoadSettings(
-                settings, dominantMapping, new[] { dominant });
-            Material material = GetGeNaIntersectionMaterial(dominantSettings.roadProfile) ??
-                                dominant.material;
+            MixedJunctionOutlineResult outline = MixedJunctionOutline.Build(inputs);
+            if (outline.outline.Count < 3)
+            {
+                continue;
+            }
+
+            var plan = new MixedJunctionPlan
+            {
+                junction = junction,
+                dominant = dominant,
+                dominantSettings = ResolveRoadSettings(
+                    settings, FindProfileMapping(settings, dominant.profile), new[] { dominant }),
+                outline = outline.outline
+            };
+            for (int i = 0; i < armPaths.Count; i++)
+            {
+                plan.trims.Add((armPaths[i].segmentId, armPaths[i].startNodeId == junction.nodeId,
+                    Mathf.Max(0.25f, outline.armExtent[i] - MixedJunctionRoadOverlap)));
+            }
+            plans.Add(plan);
+        }
+
+        PlanSharpBends(request, paths, settings, plans);
+        return plans;
+    }
+
+    /// <summary>Sotto questo angolo tra i due rami un nodo a due rami è una svolta, non un rettilineo.</summary>
+    private const float BendMaxArmAngle = 160f;
+
+    /// <summary>
+    /// Nodi a due rami con una svolta netta (es. l'angolo di un isolato): lo smoothing di GeNa li
+    /// trasformerebbe in una curva larga decine di metri, fuori dai marciapiedi. Si usa la stessa
+    /// superficie degli incroci misti, raccordata al cordolo come l'angolo del marciapiede.
+    /// </summary>
+    private static void PlanSharpBends(
+        RoadNetworkBuildRequest request,
+        IReadOnlyList<RoadPathBuildData> paths,
+        GeNaRoadMeshSettings settings,
+        List<MixedJunctionPlan> plans)
+    {
+        var planned = new HashSet<int>(plans.Select(plan => plan.junction.nodeId));
+        var junctionById = new Dictionary<int, RoadJunctionBuildData>();
+        if (request.junctions != null)
+        {
+            foreach (RoadJunctionBuildData junction in request.junctions)
+            {
+                if (junction != null) junctionById[junction.nodeId] = junction;
+            }
+        }
+
+        var ends = new Dictionary<int, List<RoadPathBuildData>>();
+        foreach (RoadPathBuildData path in paths)
+        {
+            if (path == null || path.points == null || path.points.Count < 2 ||
+                path.startNodeId == path.endNodeId)
+            {
+                continue;
+            }
+            foreach (int nodeId in new[] { path.startNodeId, path.endNodeId })
+            {
+                if (!ends.TryGetValue(nodeId, out List<RoadPathBuildData> list))
+                {
+                    ends[nodeId] = list = new List<RoadPathBuildData>();
+                }
+                list.Add(path);
+            }
+        }
+
+        foreach (KeyValuePair<int, List<RoadPathBuildData>> entry in ends)
+        {
+            int nodeId = entry.Key;
+            if (entry.Value.Count != 2 || planned.Contains(nodeId)) continue;
+            if (junctionById.TryGetValue(nodeId, out RoadJunctionBuildData known) &&
+                (known.connectedSegmentIds != null && known.connectedSegmentIds.Count != 2 ||
+                 known.IsRoundabout(2)))
+            {
+                continue;
+            }
+
+            var inputs = new List<MixedJunctionArmInput>();
+            RoadPathBuildData dominant = null;
+            foreach (RoadPathBuildData path in entry.Value)
+            {
+                if (!TryGetJunctionDirection(path, nodeId, out Vector3 direction)) break;
+                EffectiveRoadSettings effective = ResolveRoadSettings(
+                    settings, FindProfileMapping(settings, path.profile), new[] { path });
+                RoadProfile profile = path.profile;
+                inputs.Add(new MixedJunctionArmInput
+                {
+                    direction = new Vector2(direction.x, direction.z).normalized,
+                    curbHalfWidth = Mathf.Max(0.25f, path.width * 0.5f),
+                    overlap = effective.sidewalkOverlap,
+                    curbRadius = profile != null ? Mathf.Max(0f, profile.curbRadius) : 0f,
+                    sidewalkWidth = profile != null ? Mathf.Max(0f, profile.sidewalkWidth) : 0f,
+                    length = PolylineLength(path.points)
+                });
+                if (dominant == null || IsHigherPriority(path, dominant)) dominant = path;
+            }
+            if (inputs.Count != 2 || Vector2.Angle(inputs[0].direction, inputs[1].direction) > BendMaxArmAngle)
+            {
+                continue;
+            }
+
+            MixedJunctionOutlineResult outline = MixedJunctionOutline.Build(inputs);
+            if (outline.outline.Count < 3) continue;
+
+            RoadPathBuildData first = entry.Value[0];
+            Vector3 position = first.startNodeId == nodeId
+                ? first.points[0]
+                : first.points[first.points.Count - 1];
+            var plan = new MixedJunctionPlan
+            {
+                junction = known ?? new RoadJunctionBuildData
+                {
+                    nodeId = nodeId,
+                    position = position,
+                    connectedSegmentIds = entry.Value.Select(path => path.segmentId).ToList()
+                },
+                dominant = dominant,
+                dominantSettings = ResolveRoadSettings(
+                    settings, FindProfileMapping(settings, dominant.profile), new[] { dominant }),
+                outline = outline.outline
+            };
+            BendSides(outline, out plan.bendSideA, out plan.bendSideB);
+            for (int i = 0; i < entry.Value.Count; i++)
+            {
+                plan.trims.Add((entry.Value[i].segmentId, entry.Value[i].startNodeId == nodeId,
+                    Mathf.Max(0.25f, outline.armExtent[i] - MixedJunctionRoadOverlap)));
+            }
+            plans.Add(plan);
+        }
+    }
+
+    /// <summary>
+    /// Quanto la strada GeNa entra sotto la superficie d'incrocio: copre la rampa di 0,5 m con cui
+    /// GeNa chiude le estremità libere, così non si vede uno scalino.
+    /// </summary>
+    private const float MixedJunctionRoadOverlap = 0.8f;
+
+    private static List<RoadPathBuildData> TrimPathsAtMixedJunctions(
+        List<RoadPathBuildData> paths,
+        List<MixedJunctionPlan> plans,
+        RoadMeshBuildResult result)
+    {
+        if (plans == null || plans.Count == 0)
+        {
+            return paths;
+        }
+
+        var trimmed = new List<RoadPathBuildData>(paths);
+        var indexById = new Dictionary<int, int>();
+        for (int i = 0; i < trimmed.Count; i++)
+        {
+            if (trimmed[i] != null) indexById[trimmed[i].segmentId] = i;
+        }
+
+        // Estremi staccati dal nodo: GeNa non deve ricollegare tra loro i rami dello stesso tipo.
+        int syntheticNodeId = int.MinValue / 2;
+        foreach (MixedJunctionPlan plan in plans)
+        {
+            foreach ((int segmentId, bool atStart, float distance) in plan.trims)
+            {
+                if (!indexById.TryGetValue(segmentId, out int index)) continue;
+                RoadPathBuildData source = trimmed[index];
+                if (!TryTrimPathToRoundabout(source.points, plan.junction.position, distance, atStart,
+                        out List<Vector3> points))
+                {
+                    result.messages.Add(
+                        "Tratto " + segmentId + " troppo corto per l'incrocio al nodo " +
+                        plan.junction.nodeId + ": lasciato intero.");
+                    continue;
+                }
+                int detached = syntheticNodeId++;
+                RoadPathBuildData copy = CopyPath(
+                    source,
+                    points,
+                    atStart ? detached : source.startNodeId,
+                    atStart ? source.endNodeId : detached,
+                    false);
+                // Tratti curvi: senza i punti di controllo GeNa smussa la polilinea a modo suo e la
+                // strada esce dal tracciato. Si tiene la stessa curva, tagliata nel punto giusto.
+                if (source.hasBezierControls &&
+                    TryTrimBezier(source, plan.junction.position, distance, atStart,
+                        out Vector3 p0, out Vector3 c1, out Vector3 c2, out Vector3 p3))
+                {
+                    var bezierPoints = new List<Vector3>(points);
+                    bezierPoints[0] = p0;
+                    bezierPoints[bezierPoints.Count - 1] = p3;
+                    copy.points = bezierPoints;
+                    copy.hasBezierControls = true;
+                    copy.controlPointA = c1;
+                    copy.controlPointB = c2;
+                }
+                trimmed[index] = copy;
+            }
+        }
+        return trimmed;
+    }
+
+    /// <summary>
+    /// Taglia la Bézier cubica di un tratto dove entra nel cerchio di raggio <paramref name="distance"/>
+    /// attorno all'incrocio (de Casteljau: la parte che resta è la stessa curva).
+    /// </summary>
+    internal static bool TryTrimBezier(RoadPathBuildData path, Vector3 centre, float distance, bool atStart,
+        out Vector3 p0, out Vector3 c1, out Vector3 c2, out Vector3 p3)
+    {
+        Vector3 a = path.points[0], b = path.controlPointA, c = path.controlPointB, d = path.points[path.points.Count - 1];
+        p0 = a; c1 = b; c2 = c; p3 = d;
+        const int Steps = 256;
+        float previousT = atStart ? 0f : 1f;
+        float found = -1f;
+        for (int i = 1; i <= Steps; i++)
+        {
+            float t = atStart ? (float)i / Steps : 1f - (float)i / Steps;
+            if (PlanarDistance(Bezier(a, b, c, d, t), centre) >= distance)
+            {
+                float lo = previousT, hi = t;
+                for (int k = 0; k < 24; k++)
+                {
+                    float mid = (lo + hi) * 0.5f;
+                    if (PlanarDistance(Bezier(a, b, c, d, mid), centre) >= distance) hi = mid; else lo = mid;
+                }
+                found = hi;
+                break;
+            }
+            previousT = t;
+        }
+        if (found <= 0f || found >= 1f) return false;
+
+        // de Casteljau a 'found'.
+        Vector3 ab = Vector3.Lerp(a, b, found), bc = Vector3.Lerp(b, c, found), cd = Vector3.Lerp(c, d, found);
+        Vector3 abc = Vector3.Lerp(ab, bc, found), bcd = Vector3.Lerp(bc, cd, found);
+        Vector3 split = Vector3.Lerp(abc, bcd, found);
+        if (atStart) { p0 = split; c1 = bcd; c2 = cd; p3 = d; }
+        else { p0 = a; c1 = ab; c2 = abc; p3 = split; }
+        return true;
+    }
+
+    private static Vector3 Bezier(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float t)
+    {
+        float u = 1f - t;
+        return u * u * u * a + 3f * u * u * t * b + 3f * u * t * t * c + t * t * t * d;
+    }
+
+    private static int BuildMixedJunctionSurfaces(
+        List<MixedJunctionPlan> plans,
+        Transform parent,
+        RoadMeshBuildResult result)
+    {
+        if (plans == null || plans.Count == 0 || parent == null)
+        {
+            return 0;
+        }
+
+        GameObject patchRoot = null;
+        Material generatedIntersectionMaterial = null;
+        Material generatedRoadMaterial = null;
+        int generated = 0;
+        foreach (MixedJunctionPlan plan in plans)
+        {
+            // Senza profilo GeNa: lo stesso asfalto degli incroci generati da GeNa, non il materiale
+            // del tipo di strada (diverso, si vedrebbe come una toppa).
+            Material material = GetGeNaIntersectionMaterial(plan.dominantSettings.roadProfile) ??
+                                (generatedIntersectionMaterial ??= FindGeneratedIntersectionMaterial(parent)) ??
+                                plan.dominant.material;
             if (material == null)
             {
                 result.messages.Add(
-                    "Incrocio misto al nodo " + junction.nodeId +
-                    " non coperto: il profilo dominante non fornisce un materiale d'intersezione.");
+                    "Incrocio misto al nodo " + plan.junction.nodeId +
+                    " non coperto: nessun materiale d'intersezione disponibile.");
                 continue;
             }
 
             if (patchRoot == null)
             {
                 patchRoot = new GameObject("Mixed Profile Junctions");
-                Undo.RegisterCreatedObjectUndo(patchRoot, "Generate Mixed Road Junctions");
+                CityGeneratedUndo.RegisterCreated(patchRoot, "Generate Mixed Road Junctions");
                 patchRoot.transform.SetParent(parent, false);
             }
-            if (BuildMixedJunctionSurface(
-                junction, arms, dominantSettings, material,
-                patchRoot.transform, junctionIndex))
-            {
-                generated++;
-            }
-        }
-
-        if (patchRoot != null && patchRoot.transform.childCount == 0)
-        {
-            Undo.DestroyObjectImmediate(patchRoot);
+            // Il materiale delle strade, non quello d'incrocio: il materiale d'incrocio di GeNa si fonde con il
+            // terreno sottostante (_BlendWithGround alto) e senza terreno diventa trasparente, mostrando i
+            // marciapiedi vicini e la griglia dell'editor attraverso l'asfalto.
+            Material roadMaterial = generatedRoadMaterial ??= FindGeneratedRoadMaterial(parent);
+            if (roadMaterial != null && plan.bendSideA != null) BuildBendSurface(plan, roadMaterial, patchRoot.transform);
+            else if (roadMaterial != null) BuildMixedJunctionSurface(plan, roadMaterial, patchRoot.transform, true);
+            else BuildMixedJunctionSurface(plan, material, patchRoot.transform, false);
+            generated++;
         }
         return generated;
+    }
+
+    private static float PolylineLength(IReadOnlyList<Vector3> points)
+    {
+        float length = 0f;
+        if (points == null) return length;
+        for (int i = 1; i < points.Count; i++) length += PlanarDistance(points[i - 1], points[i]);
+        return length;
     }
 
     private static bool TryGetJunctionDirection(
@@ -857,65 +1276,110 @@ public sealed class GeNaRoadMeshGenerationEngine :
         return true;
     }
 
-    private static bool BuildMixedJunctionSurface(
-        RoadJunctionBuildData junction,
-        IReadOnlyList<MixedJunctionArm> arms,
-        EffectiveRoadSettings dominantSettings,
+    /// <summary>Parte della texture d'incrocio GeNa senza le linee di bordo (che stanno a U ≈ 0,1 e 0,9).</summary>
+    private const float JunctionBandMinU = 0.16f, JunctionBandMaxU = 0.84f;
+
+    /// <summary>Parte della texture delle strade GeNa tra la linea di bordo (U ≈ 0,1) e la mezzeria (U ≈ 0,5).</summary>
+    /// <remarks>Con margine: da lontano i mip della texture allargano le linee.</remarks>
+    private const float RoadBandMinU = 0.2f, RoadBandMaxU = 0.42f;
+
+    /// <summary>La parte di poligono convesso con la prima coordinata tra <paramref name="from"/> e <paramref name="to"/>.</summary>
+    internal static List<Vector2> ClipSlab(List<Vector2> polygon, float from, float to)
+    {
+        List<Vector2> result = ClipHalf(polygon, from, true);
+        return ClipHalf(result, to, false);
+    }
+
+    private static List<Vector2> ClipHalf(List<Vector2> polygon, float limit, bool keepAbove)
+    {
+        var result = new List<Vector2>();
+        for (int i = 0; i < polygon.Count; i++)
+        {
+            Vector2 a = polygon[i], b = polygon[(i + 1) % polygon.Count];
+            bool inA = keepAbove ? a.x >= limit : a.x <= limit;
+            bool inB = keepAbove ? b.x >= limit : b.x <= limit;
+            if (inA) result.Add(a);
+            if (inA != inB)
+            {
+                float t = (limit - a.x) / (b.x - a.x);
+                result.Add(Vector2.Lerp(a, b, t));
+            }
+        }
+        return result;
+    }
+
+    private static void BuildMixedJunctionSurface(
+        MixedJunctionPlan plan,
         Material material,
         Transform parent,
-        int index)
+        bool roadMaterial)
     {
-        float extension = 0.25f;
-        for (int i = 0; i < arms.Count; i++)
-        {
-            extension = Mathf.Max(
-                extension,
-                Mathf.Max(arms[i].width * 0.8f, arms[i].path.intersectionClearance));
-        }
-        extension *= Mathf.Clamp(dominantSettings.intersectionSize, 0.8f, 1.2f);
-
-        var corners = new List<Vector3>(arms.Count * 2);
-        for (int i = 0; i < arms.Count; i++)
-        {
-            MixedJunctionArm arm = arms[i];
-            Vector3 normal = Vector3.Cross(Vector3.up, arm.direction).normalized;
-            Vector3 end = junction.position + arm.direction * extension;
-            float halfWidth = arm.width * 0.5f;
-            corners.Add(end - normal * halfWidth);
-            corners.Add(end + normal * halfWidth);
-        }
-
-        List<Vector3> hull = ConvexHullXZ(corners);
-        if (hull.Count < 3)
-        {
-            return false;
-        }
-
+        RoadJunctionBuildData junction = plan.junction;
+        List<Vector2> outline = plan.outline;
         const float surfaceOffset = 0.035f;
-        var vertices = new Vector3[hull.Count + 1];
-        var uvs = new Vector2[vertices.Length];
-        var triangles = new int[hull.Count * 3];
-        vertices[0] = junction.position + Vector3.up * surfaceOffset;
-        uvs[0] = new Vector2(0.5f, 0.5f);
-        for (int i = 0; i < hull.Count; i++)
+
+        // Stessa grana delle strade: si stende la texture alla scala delle strade (U sulla larghezza, V in
+        // metri / larghezza) a fasce larghe quanto una parte della texture senza segnaletica (linee di bordo e,
+        // nel materiale delle strade, mezzeria), così le linee non compaiono nell'incrocio.
+        float width = Mathf.Max(0.5f, plan.dominantSettings.width);
+        float metersPerU = width / (1f - 2f * GeNaRoadEdgeU);
+        float metersPerV = width;
+        float bandMinU = roadMaterial ? RoadBandMinU : JunctionBandMinU;
+        float bandMaxU = roadMaterial ? RoadBandMaxU : JunctionBandMaxU;
+        float band = (bandMaxU - bandMinU) * metersPerU;
+        Vector2 along = Vector2.up;
+        if (TryGetJunctionDirection(plan.dominant, junction.nodeId, out Vector3 dominantDirection))
+            along = new Vector2(dominantDirection.x, dominantDirection.z).normalized;
+        Vector2 across = new Vector2(along.y, -along.x);
+
+        var vertices = new List<Vector3>();
+        var uvs = new List<Vector2>();
+        var triangles = new List<int>();
+        for (int i = 0; i < outline.Count; i++)
         {
-            vertices[i + 1] = hull[i] + Vector3.up * surfaceOffset;
-            Vector3 local = hull[i] - junction.position;
-            uvs[i + 1] = new Vector2(
-                0.5f + local.x / (extension * 2f),
-                0.5f + local.z / (extension * 2f));
-            int next = (i + 1) % hull.Count;
-            triangles[i * 3] = 0;
-            triangles[i * 3 + 1] = next + 1;
-            triangles[i * 3 + 2] = i + 1;
+            Vector2 a = outline[i], b = outline[(i + 1) % outline.Count];
+            // Triangolo del ventaglio in coordinate (traverso, lungo) del ramo principale.
+            var triangle = new List<Vector2>
+            {
+                Vector2.zero,
+                new Vector2(Vector2.Dot(a, across), Vector2.Dot(a, along)),
+                new Vector2(Vector2.Dot(b, across), Vector2.Dot(b, along))
+            };
+            float min = Mathf.Min(triangle[1].x, Mathf.Min(triangle[2].x, 0f));
+            float max = Mathf.Max(triangle[1].x, Mathf.Max(triangle[2].x, 0f));
+            for (int slab = Mathf.FloorToInt(min / band); slab * band < max; slab++)
+            {
+                List<Vector2> piece = ClipSlab(triangle, slab * band, (slab + 1) * band);
+                if (piece.Count < 3) continue;
+                int first = vertices.Count;
+                foreach (Vector2 p in piece)
+                {
+                    Vector2 local = across * p.x + along * p.y;
+                    vertices.Add(junction.position + new Vector3(local.x, surfaceOffset, local.y));
+                    // Fasce alterne a specchio: la texture continua senza salti tra una fascia e l'altra.
+                    float offset = (p.x - slab * band) / metersPerU;
+                    float u = (slab & 1) == 0 ? bandMinU + offset : bandMaxU - offset;
+                    uvs.Add(new Vector2(u, p.y / metersPerV));
+                }
+                // Contorno antiorario visto dall'alto: triangoli orari per Unity (normale verso l'alto).
+                for (int k = 1; k < piece.Count - 1; k++)
+                {
+                    // Schegge lungo i tagli delle fasce: senza area darebbero normali nulle.
+                    Vector2 e1 = piece[k] - piece[0], e2 = piece[k + 1] - piece[0];
+                    if (Mathf.Abs(e1.x * e2.y - e1.y * e2.x) < 1e-5f) continue;
+                    triangles.Add(first);
+                    triangles.Add(first + k + 1);
+                    triangles.Add(first + k);
+                }
+            }
         }
 
         var mesh = new Mesh
         {
             name = "GeNaMixedJunction_" + junction.nodeId,
-            vertices = vertices,
-            triangles = triangles,
-            uv = uvs
+            vertices = vertices.ToArray(),
+            triangles = triangles.ToArray(),
+            uv = uvs.ToArray()
         };
         mesh.RecalculateNormals();
         mesh.RecalculateTangents();
@@ -926,14 +1390,160 @@ public sealed class GeNaRoadMeshGenerationEngine :
         surface.AddComponent<MeshFilter>().sharedMesh = mesh;
         MeshRenderer renderer = surface.AddComponent<MeshRenderer>();
         renderer.sharedMaterial = material;
-        renderer.shadowCastingMode = dominantSettings.castShadows
+        renderer.shadowCastingMode = plan.dominantSettings.castShadows
             ? UnityEngine.Rendering.ShadowCastingMode.On
             : UnityEngine.Rendering.ShadowCastingMode.Off;
-        renderer.receiveShadows = dominantSettings.receiveShadows;
-        // La superficie copre soltanto la cucitura visiva. I collider delle
-        // strade GeNa sottostanti restano continui e non vanno duplicati.
-        Undo.RegisterCreatedObjectUndo(surface, "Generate Mixed Road Junction");
-        return true;
+        renderer.receiveShadows = plan.dominantSettings.receiveShadows;
+        if (plan.dominantSettings.addCollider)
+        {
+            // Le strade GeNa ora si fermano al bordo dell'incrocio: serve il collider della superficie.
+            surface.AddComponent<MeshCollider>().sharedMesh = mesh;
+        }
+        CityGeneratedUndo.RegisterCreated(surface, "Generate Mixed Road Junction");
+    }
+
+    /// <summary>
+    /// I due bordi dell'asfalto di una svolta a due strade, dall'estremo del primo ramo a quello del secondo:
+    /// uno passa per il raccordo del cordolo interno, l'altro per l'arco esterno attorno al nodo.
+    /// </summary>
+    private static void BendSides(MixedJunctionOutlineResult outline, out List<Vector2> sideA, out List<Vector2> sideB)
+    {
+        sideA = sideB = null;
+        if (outline.armOutlineIndex == null || outline.armOutlineIndex.Length != 2) return;
+        List<Vector2> points = outline.outline;
+        int first = outline.armOutlineIndex[0], second = outline.armOutlineIndex[1];
+        if (first != 0 || second < 2 || second + 1 >= points.Count) return;
+        // Contorno: R0, L0, angolo 0→1, R1, L1, angolo 1→0.
+        sideA = points.GetRange(first + 1, second - first);
+        sideB = new List<Vector2> { points[first] };
+        for (int i = points.Count - 1; i >= second + 2; i--) sideB.Add(points[i]);
+        sideB.Add(points[second + 1]);
+    }
+
+    /// <summary>Materiale delle strade GeNa già generate sotto <paramref name="root"/>, se ci sono.</summary>
+    private static Material FindGeneratedRoadMaterial(Transform root)
+    {
+        if (root == null) return null;
+        foreach (MeshRenderer renderer in root.GetComponentsInChildren<MeshRenderer>(true))
+        {
+            if (renderer == null || renderer.sharedMaterial == null) continue;
+            if (renderer.name.StartsWith("Road Mesh", StringComparison.Ordinal)) return renderer.sharedMaterial;
+        }
+        return null;
+    }
+
+    /// <summary>Bordi della carreggiata nelle U delle strade GeNa (fuori ci sono le spallette inclinate).</summary>
+    private const float GeNaRoadEdgeU = 0.046f;
+
+    /// <summary>Passo massimo tra due sezioni della striscia d'angolo.</summary>
+    private const float BendStep = 0.5f;
+
+    /// <summary>
+    /// L'angolo come un pezzo di strada: una striscia tra i due bordi con le stesse UV di GeNa (U sulla larghezza,
+    /// V = metri / larghezza), così texture, linee di bordo e mezzeria proseguono e girano con l'angolo.
+    /// </summary>
+    private static void BuildBendSurface(MixedJunctionPlan plan, Material material, Transform parent)
+    {
+        RoadJunctionBuildData junction = plan.junction;
+        const float surfaceOffset = 0.035f;
+        int steps = Mathf.Max(8, Mathf.CeilToInt(
+            Mathf.Max(PolylineLength2D(plan.bendSideA), PolylineLength2D(plan.bendSideB)) / BendStep));
+        List<Vector2> a = Resample(plan.bendSideA, steps), b = Resample(plan.bendSideB, steps);
+        float metersPerV = Mathf.Max(0.5f, plan.dominantSettings.width);
+
+        var vertices = new Vector3[(steps + 1) * 2];
+        var uvs = new Vector2[vertices.Length];
+        float v = 0f;
+        for (int i = 0; i <= steps; i++)
+        {
+            if (i > 0) v += Vector2.Distance((a[i] + b[i]) * 0.5f, (a[i - 1] + b[i - 1]) * 0.5f) / metersPerV;
+            vertices[i * 2] = junction.position + new Vector3(a[i].x, surfaceOffset, a[i].y);
+            vertices[i * 2 + 1] = junction.position + new Vector3(b[i].x, surfaceOffset, b[i].y);
+            uvs[i * 2] = new Vector2(GeNaRoadEdgeU, v);
+            uvs[i * 2 + 1] = new Vector2(1f - GeNaRoadEdgeU, v);
+        }
+
+        // Faccia verso l'alto: Unity prende la normale da cross(p1 - p0, p2 - p0).
+        Vector3 probe = Vector3.Cross(vertices[2] - vertices[0], vertices[1] - vertices[0]);
+        bool flip = probe.y < 0f;
+        var triangles = new List<int>(steps * 6);
+        for (int i = 0; i < steps; i++)
+        {
+            int a0 = i * 2, b0 = a0 + 1, a1 = a0 + 2, b1 = a0 + 3;
+            if (!flip) triangles.AddRange(new[] { a0, a1, b0, b0, a1, b1 });
+            else triangles.AddRange(new[] { a0, b0, a1, b0, b1, a1 });
+        }
+
+        var mesh = new Mesh
+        {
+            name = "GeNaBend_" + junction.nodeId,
+            vertices = vertices,
+            triangles = triangles.ToArray(),
+            uv = uvs
+        };
+        mesh.RecalculateNormals();
+        mesh.RecalculateTangents();
+        mesh.RecalculateBounds();
+
+        GameObject surface = new GameObject("Bend " + junction.nodeId);
+        surface.transform.SetParent(parent, true);
+        surface.AddComponent<MeshFilter>().sharedMesh = mesh;
+        MeshRenderer renderer = surface.AddComponent<MeshRenderer>();
+        renderer.sharedMaterial = material;
+        renderer.shadowCastingMode = plan.dominantSettings.castShadows
+            ? UnityEngine.Rendering.ShadowCastingMode.On
+            : UnityEngine.Rendering.ShadowCastingMode.Off;
+        renderer.receiveShadows = plan.dominantSettings.receiveShadows;
+        if (plan.dominantSettings.addCollider) surface.AddComponent<MeshCollider>().sharedMesh = mesh;
+        CityGeneratedUndo.RegisterCreated(surface, "Generate Road Bend");
+    }
+
+    private static float PolylineLength2D(IReadOnlyList<Vector2> points)
+    {
+        float length = 0f;
+        for (int i = 1; i < points.Count; i++) length += Vector2.Distance(points[i - 1], points[i]);
+        return length;
+    }
+
+    /// <summary><paramref name="steps"/> + 1 punti alla stessa distanza lungo la polilinea.</summary>
+    internal static List<Vector2> Resample(IReadOnlyList<Vector2> points, int steps)
+    {
+        var result = new List<Vector2>(steps + 1);
+        float total = PolylineLength2D(points);
+        if (points.Count < 2 || total < 1e-5f)
+        {
+            for (int i = 0; i <= steps; i++) result.Add(points.Count > 0 ? points[0] : Vector2.zero);
+            return result;
+        }
+        int segment = 1;
+        float before = 0f;
+        for (int i = 0; i <= steps; i++)
+        {
+            float target = total * i / steps;
+            while (segment < points.Count - 1 &&
+                   before + Vector2.Distance(points[segment - 1], points[segment]) < target)
+            {
+                before += Vector2.Distance(points[segment - 1], points[segment]);
+                segment++;
+            }
+            float length = Vector2.Distance(points[segment - 1], points[segment]);
+            float t = length > 1e-6f ? Mathf.Clamp01((target - before) / length) : 0f;
+            result.Add(Vector2.Lerp(points[segment - 1], points[segment], t));
+        }
+        return result;
+    }
+
+    /// <summary>Materiale di un incrocio già generato da GeNa sotto <paramref name="root"/>, se c'è.</summary>
+    private static Material FindGeneratedIntersectionMaterial(Transform root)
+    {
+        if (root == null) return null;
+        foreach (MeshRenderer renderer in root.GetComponentsInChildren<MeshRenderer>(true))
+        {
+            if (renderer == null || renderer.sharedMaterial == null) continue;
+            if (renderer.name.StartsWith("IntersectionMesh", StringComparison.Ordinal))
+                return renderer.sharedMaterial;
+        }
+        return null;
     }
 
     private static Material GetGeNaIntersectionMaterial(UnityEngine.Object geNaProfile)
@@ -975,43 +1585,6 @@ public sealed class GeNaRoadMeshGenerationEngine :
                (candidateLevel == currentLevel && candidate.width > current.width);
     }
 
-
-    private static List<Vector3> ConvexHullXZ(List<Vector3> points)
-    {
-        points.Sort((left, right) =>
-        {
-            int x = left.x.CompareTo(right.x);
-            return x != 0 ? x : left.z.CompareTo(right.z);
-        });
-        var hull = new List<Vector3>();
-        for (int i = 0; i < points.Count; i++)
-        {
-            while (hull.Count >= 2 &&
-                   HullCross(hull[hull.Count - 2], hull[hull.Count - 1], points[i]) <= 0f)
-            {
-                hull.RemoveAt(hull.Count - 1);
-            }
-            hull.Add(points[i]);
-        }
-        int lowerCount = hull.Count;
-        for (int i = points.Count - 2; i >= 0; i--)
-        {
-            while (hull.Count > lowerCount &&
-                   HullCross(hull[hull.Count - 2], hull[hull.Count - 1], points[i]) <= 0f)
-            {
-                hull.RemoveAt(hull.Count - 1);
-            }
-            hull.Add(points[i]);
-        }
-        if (hull.Count > 1) hull.RemoveAt(hull.Count - 1);
-        return hull;
-    }
-
-    private static float HullCross(Vector3 a, Vector3 b, Vector3 c)
-    {
-        return (b.x - a.x) * (c.z - a.z) -
-               (b.z - a.z) * (c.x - a.x);
-    }
 
     public void DrawSettings(CityManager manager)
     {
@@ -1055,6 +1628,35 @@ public sealed class GeNaRoadMeshGenerationEngine :
         bool attachClearColliders = settings.attachClearCollidersExtension;
         bool attachTerrainTexture = settings.attachTerrainTextureExtension;
         int terrainTexturePrototypeIndex = settings.terrainTexturePrototypeIndex;
+        bool generateSidewalks = settings.generateSidewalks;
+        bool generateMarkings = settings.generateMarkings;
+        float sidewalkOverlap = settings.sidewalkOverlap;
+
+        EditorGUILayout.LabelField("Dettagli del City Builder", EditorStyles.boldLabel);
+        EditorGUI.BeginChangeCheck();
+        generateSidewalks = EditorGUILayout.Toggle(
+            new GUIContent("Marciapiedi e cordoli", "GeNa genera solo la carreggiata: i marciapiedi vengono dai tipi di strada."),
+            generateSidewalks);
+        generateMarkings = EditorGUILayout.Toggle(
+            new GUIContent("Segnaletica del City Builder", "Corsie e strisce pedonali; di solito il profilo GeNa ha già la sua."),
+            generateMarkings);
+        using (new EditorGUI.DisabledScope(!generateSidewalks))
+        {
+            sidewalkOverlap = EditorGUILayout.Slider(
+                new GUIContent("Sovrapposizione sotto il marciapiede",
+                    "Metri per lato di cui la carreggiata GeNa passa sotto il marciapiede: copre il bordo chiaro " +
+                    "della texture GeNa. Solo tipi di strada con marciapiede e larghezza non sovrascritta."),
+                sidewalkOverlap, 0f, 1.5f);
+        }
+        if (EditorGUI.EndChangeCheck())
+        {
+            Undo.RecordObject(manager.GetRoadMeshSettingsOwner(), "Change GeNa Road Settings");
+            settings.generateSidewalks = generateSidewalks;
+            settings.generateMarkings = generateMarkings;
+            settings.sidewalkOverlap = Mathf.Clamp(sidewalkOverlap, 0f, 1.5f);
+            EditorUtility.SetDirty(manager.GetRoadMeshSettingsOwner());
+        }
+        EditorGUILayout.Space(3f);
 
         EditorGUILayout.LabelField("Impostazioni generali / fallback", EditorStyles.boldLabel);
         EditorGUILayout.HelpBox(
@@ -1111,7 +1713,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
 
         if (EditorGUI.EndChangeCheck())
         {
-            Undo.RecordObject(manager, "Change GeNa Road Settings");
+            Undo.RecordObject(manager.GetRoadMeshSettingsOwner(), "Change GeNa Road Settings");
             settings.roadProfile = roadProfile;
             settings.overrideRoadWidth = overrideRoadWidth;
             settings.roadWidth = Mathf.Max(0.5f, roadWidth);
@@ -1134,7 +1736,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             settings.attachClearCollidersExtension = attachClearColliders;
             settings.attachTerrainTextureExtension = attachTerrainTexture;
             settings.terrainTexturePrototypeIndex = Mathf.Max(0, terrainTexturePrototypeIndex);
-            EditorUtility.SetDirty(manager);
+            EditorUtility.SetDirty(manager.GetRoadMeshSettingsOwner());
         }
 
         EditorGUILayout.Space(6f);
@@ -1303,7 +1905,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
 
             if (EditorGUI.EndChangeCheck())
             {
-                Undo.RecordObject(manager, "Change GeNa Road Profile Mapping");
+                Undo.RecordObject(manager.GetRoadMeshSettingsOwner(), "Change GeNa Road Profile Mapping");
                 mapping.geNaRoadProfile = geNaProfile;
                 mapping.overrideRoadWidth = overrideWidth;
                 mapping.roadWidth = Mathf.Max(0.5f, roadWidth);
@@ -1326,7 +1928,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 mapping.attachClearCollidersExtension = clearColliders;
                 mapping.attachTerrainTextureExtension = terrainTexture;
                 mapping.terrainTexturePrototypeIndex = Mathf.Max(0, textureIndex);
-                EditorUtility.SetDirty(manager);
+                EditorUtility.SetDirty(manager.GetRoadMeshSettingsOwner());
             }
 
             if (mapping.geNaRoadProfile == null)
@@ -1339,7 +1941,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             }
             if (GUILayout.Button("Copia proprietà dal fallback"))
             {
-                Undo.RecordObject(manager, "Copy GeNa Fallback Settings");
+                Undo.RecordObject(manager.GetRoadMeshSettingsOwner(), "Copy GeNa Fallback Settings");
                 GeNaRoadProfileMapping copy = CreateProfileMapping(cityProfile, fallback);
                 mapping.geNaRoadProfile = copy.geNaRoadProfile;
                 mapping.overrideRoadWidth = copy.overrideRoadWidth;
@@ -1363,7 +1965,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 mapping.attachClearCollidersExtension = copy.attachClearCollidersExtension;
                 mapping.attachTerrainTextureExtension = copy.attachTerrainTextureExtension;
                 mapping.terrainTexturePrototypeIndex = copy.terrainTexturePrototypeIndex;
-                EditorUtility.SetDirty(manager);
+                EditorUtility.SetDirty(manager.GetRoadMeshSettingsOwner());
             }
         }
         EditorGUILayout.EndVertical();
@@ -1911,7 +2513,10 @@ public sealed class GeNaRoadMeshGenerationEngine :
         return curvesCreated;
     }
 
-    private static Type FindType(params string[] fullNames)
+    /// <summary>GeNa Pro è nel progetto (spline ed estensione strade compilate).</summary>
+    internal static bool IsAvailable => FindType(SplineTypeNames) != null && FindType("GeNa.Core.GeNaRoadExtension") != null;
+
+    internal static Type FindType(params string[] fullNames)
     {
         Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
         for (int n = 0; n < fullNames.Length; n++)
@@ -1934,6 +2539,140 @@ public sealed class GeNaRoadMeshGenerationEngine :
         return null;
     }
 
+    /// <summary>
+    /// Per ogni nodo del City Builder le direzioni con cui le strade dritte ne escono (lunghe quanto il primo
+    /// tratto). Le strade curve (Bezier) valgono zero: lì non si raccorda. Ai nodi delle rotatorie si aggiungono
+    /// due voci zero: l'anello fa da incrocio e i bracci arrivano dritti.
+    /// </summary>
+    public static Dictionary<int, List<Vector3>> CollectCornerDirections(
+        IReadOnlyList<RoadPathBuildData> paths, IReadOnlyList<RoundaboutRingNodeIds> rings)
+    {
+        var result = new Dictionary<int, List<Vector3>>();
+        void Add(int nodeId, Vector3 direction)
+        {
+            if (!result.TryGetValue(nodeId, out List<Vector3> list)) result[nodeId] = list = new List<Vector3>();
+            list.Add(direction);
+        }
+        foreach (RoadPathBuildData path in paths)
+        {
+            if (path?.points == null || path.points.Count < 2) continue;
+            int last = path.points.Count - 1;
+            Add(path.startNodeId, path.hasBezierControls ? Vector3.zero : Flat(path.points[1] - path.points[0]));
+            Add(path.endNodeId, path.hasBezierControls ? Vector3.zero : Flat(path.points[last - 1] - path.points[last]));
+        }
+        if (rings != null)
+            foreach (RoundaboutRingNodeIds ring in rings)
+                foreach (int nodeId in ring.NodeIds)
+                {
+                    Add(nodeId, Vector3.zero);
+                    Add(nodeId, Vector3.zero);
+                }
+        return result;
+    }
+
+    private static Dictionary<int, List<Vector3>> CollectCornerDirections(
+        IReadOnlyList<RoadPathBuildData> paths, IReadOnlyList<RoundaboutRing> rings)
+    {
+        var ids = new List<RoundaboutRingNodeIds>();
+        if (rings != null)
+            foreach (RoundaboutRing ring in rings)
+                ids.Add(new RoundaboutRingNodeIds(ring.nodes.ConvertAll(node => node.nodeId)));
+        return CollectCornerDirections(paths, ids);
+    }
+
+    /// <summary>Nodi di un anello di rotatoria (solo gli id, per <see cref="CollectCornerDirections"/>).</summary>
+    public sealed class RoundaboutRingNodeIds
+    {
+        public readonly IReadOnlyList<int> NodeIds;
+        public RoundaboutRingNodeIds(IReadOnlyList<int> nodeIds) { NodeIds = nodeIds; }
+    }
+
+    /// <summary>
+    /// Distanza dal nodo a cui i tratti si fermano per il raccordo: "Curve morbide" e "Morbidezza" decidono quanto
+    /// è ampio, al massimo mezza carreggiata (il raccordo resta dentro il pezzo d'angolo del marciapiede).
+    /// </summary>
+    private static float CornerCutLength(EffectiveRoadSettings effective)
+    {
+        if (!effective.smoothSpline) return 0f;
+        float halfCarriageway = Mathf.Max(0.25f, (effective.width - 2f * effective.sidewalkOverlap) * 0.5f);
+        return Mathf.Clamp01(effective.smoothStrength) * halfCarriageway;
+    }
+
+    /// <summary>Raccordi più corti di così non servono: GeNa unisce già le due curve.</summary>
+    private const float MinCornerCut = 0.25f;
+
+    /// <summary>Quota massima del tratto che il raccordo può prendersi.</summary>
+    private const float MaxCornerCutFraction = 0.4f;
+
+    /// <summary>
+    /// Per ogni nodo con esattamente due strade dritte che fanno angolo, di quanto accorciarle per il raccordo.
+    /// Deciso per nodo, quindi uguale per entrambe le strade.
+    /// </summary>
+    public static Dictionary<int, float> CornerCuts(Dictionary<int, List<Vector3>> corners, float cut)
+    {
+        var result = new Dictionary<int, float>();
+        if (cut < MinCornerCut) return result;
+        foreach (KeyValuePair<int, List<Vector3>> pair in corners)
+        {
+            if (pair.Value.Count != 2) continue;
+            Vector3 a = pair.Value[0], b = pair.Value[1];
+            if (a.sqrMagnitude < 1e-8f || b.sqrMagnitude < 1e-8f) continue;
+            float dot = Vector3.Dot(a.normalized, b.normalized);
+            // Già allineate (nessun angolo) o svolta oltre i 120°: niente raccordo.
+            if (dot < -0.996f || dot > 0.5f) continue;
+            float d = Mathf.Min(cut, MaxCornerCutFraction * Mathf.Min(a.magnitude, b.magnitude));
+            if (d >= MinCornerCut) result[pair.Key] = d;
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Se l'estremo del tratto è un angolo da raccordare, il punto a cui il tratto si ferma
+    /// (sul primo pezzo del tratto, alla distanza decisa per quel nodo).
+    /// </summary>
+    public static bool CornerCut(RoadPathBuildData path, bool atStart, IReadOnlyDictionary<int, float> cuts,
+        out Vector3 point)
+    {
+        int last = path.points.Count - 1;
+        Vector3 vertex = atStart ? path.points[0] : path.points[last];
+        point = vertex;
+        if (!cuts.TryGetValue(atStart ? path.startNodeId : path.endNodeId, out float d)) return false;
+        Vector3 toward = atStart ? path.points[1] : path.points[last - 1];
+        float length = Flat(toward - vertex).magnitude;
+        if (length < 1e-4f) return false;
+        point = Vector3.Lerp(vertex, toward, d / length);
+        return true;
+    }
+
+    private static object CornerEnd(
+        Dictionary<int, List<(object node, Vector3 point, Vector3 vertex)>> cornerEnds,
+        int nodeId, Vector3 point, Vector3 vertex, Component spline, MethodInfo createNode)
+    {
+        object node = InvokeWithOptionalArguments(createNode, spline, point);
+        if (!cornerEnds.TryGetValue(nodeId, out var ends)) cornerEnds[nodeId] = ends = new List<(object, Vector3, Vector3)>();
+        ends.Add((node, point, vertex));
+        return node;
+    }
+
+    /// <summary>
+    /// Maniglie del raccordo da <paramref name="a"/> a <paramref name="b"/>, i punti in cui si fermano i due tratti:
+    /// verso il nodo, così la curva parte e arriva nella direzione dei tratti. Con i due punti alla stessa distanza
+    /// dal nodo è un arco di cerchio (quasi esatto).
+    /// </summary>
+    public static void CornerControls(Vector3 a, Vector3 vertex, Vector3 b, out Vector3 controlA, out Vector3 controlB)
+    {
+        Vector3 toA = Flat(a - vertex), toB = Flat(b - vertex);
+        float angle = Vector3.Angle(toA, toB) * Mathf.Deg2Rad; // angolo interno tra i due tratti
+        float turn = Mathf.PI - angle;                          // di quanto si svolta
+        // Arco tangente ai due tratti: maniglia = 4/3 tan(turn/4) R, con R = d tan(angle/2).
+        float k = turn < 1e-4f ? 1f / 3f
+            : 4f / 3f * Mathf.Tan(turn * 0.25f) * Mathf.Tan(angle * 0.5f);
+        controlA = a + (vertex - a) * Mathf.Clamp01(k);
+        controlB = b + (vertex - b) * Mathf.Clamp01(k);
+    }
+
+    private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
     private static void ApplyCurveControlOverrides(
         IReadOnlyList<CurveControlOverride> overrides)
     {
@@ -1951,6 +2690,181 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 throw new MissingMemberException(
                     "La versione installata di GeNa non permette di impostare P1/P2 sulle curve.");
             }
+        }
+    }
+
+    /// <summary>Quota della sommità della carreggiata rispetto ai nodi: sotto marciapiedi e incroci.</summary>
+    internal const float RoadSurfaceTop = 0.03f;
+
+    /// <summary>Rialzo oltre il quale la misura della bombatura è considerata inattendibile.</summary>
+    internal const float MaxPlausibleRoadCrown = 2f;
+
+    /// <summary>
+    /// GeNa costruisce la carreggiata bombata e rialzata di circa il 2,5% della larghezza (+0,31 m per una
+    /// strada di 12 m): più alta del marciapiede e delle superfici d'incrocio, con uno scalino ai bordi.
+    /// Si misura il rialzo sulle mesh generate e si abbassano i nodi della spline della stessa quantità,
+    /// poi si rigenera: spostare solo le mesh non basta, GeNa le ricostruisce dalla spline al primo
+    /// aggiornamento dell'editor.
+    /// Il rialzo si misura punto per punto rispetto alla quota della strada sotto quel vertice, non tra
+    /// la quota massima delle mesh e quella minima dei nodi: su un terreno in pendenza la differenza
+    /// globale è il dislivello della città, e abbassarla seppellirebbe le strade.
+    /// </summary>
+    private static void LowerRoadSurface(
+        Component spline,
+        MethodInfo updateSpline,
+        GameObject outputRoot,
+        IReadOnlyList<RoadPathBuildData> paths,
+        RoadMeshBuildResult result)
+    {
+        if (spline == null || outputRoot == null || paths == null || paths.Count == 0) return;
+
+        float crown = MeasureRoadCrown(outputRoot, paths);
+        if (float.IsNaN(crown)) return;
+        if (crown > MaxPlausibleRoadCrown)
+        {
+            result.messages.Add("Bombatura GeNa misurata a " + crown.ToString("0.##") +
+                                " m: valore non plausibile, carreggiata lasciata alla quota di GeNa.");
+            return;
+        }
+        float delta = RoadSurfaceTop - crown;
+        if (Mathf.Abs(delta) < 0.005f) return;
+
+        if (!(spline.GetType().GetProperty("Nodes")?.GetValue(spline) is System.Collections.IList nodes) || nodes.Count == 0)
+        {
+            result.messages.Add("Impossibile abbassare la carreggiata GeNa: la spline non espone i nodi.");
+            return;
+        }
+        PropertyInfo position = nodes[0].GetType().GetProperty("Position");
+        if (position == null || !position.CanWrite)
+        {
+            result.messages.Add("Impossibile abbassare la carreggiata GeNa: i nodi non permettono di cambiare la posizione.");
+            return;
+        }
+        foreach (object node in nodes)
+        {
+            var current = (Vector3)position.GetValue(node);
+            position.SetValue(node, current + Vector3.up * delta);
+        }
+        updateSpline.Invoke(spline, null);
+
+        float lowered = MeasureRoadCrown(outputRoot, paths);
+        result.messages.Add("Carreggiata GeNa abbassata di " + (-delta).ToString("0.##") +
+                            " m (sommità a " + (float.IsNaN(lowered) ? 0f : lowered).ToString("0.###") +
+                            " m sopra i nodi).");
+    }
+
+    /// <summary>
+    /// Rialzo della carreggiata rispetto alla linea della strada: per ogni vertice entro la semilarghezza
+    /// di un tratto si confronta la quota del vertice con quella del tratto nello stesso punto. Si usa il
+    /// 98° percentile per ignorare i pochi vertici anomali degli incroci. NaN se non c'è nulla da misurare.
+    /// </summary>
+    internal static float MeasureRoadCrown(GameObject outputRoot, IReadOnlyList<RoadPathBuildData> paths)
+    {
+        if (outputRoot == null || paths == null) return float.NaN;
+        var index = new RoadLineIndex(paths);
+        if (index.IsEmpty) return float.NaN;
+
+        var crowns = new List<float>();
+        foreach (MeshFilter filter in outputRoot.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Mesh mesh = filter != null ? filter.sharedMesh : null;
+            if (mesh == null || mesh.vertexCount == 0) continue;
+            Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+            foreach (Vector3 vertex in mesh.vertices)
+            {
+                Vector3 world = toWorld.MultiplyPoint3x4(vertex);
+                if (index.TryGetLineHeight(world, out float lineY)) crowns.Add(world.y - lineY);
+            }
+        }
+        if (crowns.Count == 0) return float.NaN;
+        crowns.Sort();
+        return crowns[Mathf.Clamp(Mathf.FloorToInt((crowns.Count - 1) * 0.98f), 0, crowns.Count - 1)];
+    }
+
+    /// <summary>Indice spaziale dei tratti stradali sul piano XZ, per trovare la quota della strada sotto un punto.</summary>
+    private sealed class RoadLineIndex
+    {
+        private const float CellSize = 16f;
+        private const int BezierSteps = 16;
+
+        private readonly List<Vector3> starts = new List<Vector3>();
+        private readonly List<Vector3> ends = new List<Vector3>();
+        private readonly List<float> halfWidths = new List<float>();
+        private readonly Dictionary<long, List<int>> cells = new Dictionary<long, List<int>>();
+
+        public bool IsEmpty => starts.Count == 0;
+
+        public RoadLineIndex(IReadOnlyList<RoadPathBuildData> paths)
+        {
+            foreach (RoadPathBuildData path in paths)
+            {
+                if (path?.points == null || path.points.Count < 2) continue;
+                float halfWidth = Mathf.Max(1f, path.width * 0.5f) + 0.5f;
+                List<Vector3> line = new List<Vector3>();
+                if (path.hasBezierControls)
+                {
+                    Vector3 a = path.points[0];
+                    Vector3 d = path.points[path.points.Count - 1];
+                    for (int i = 0; i <= BezierSteps; i++)
+                    {
+                        float t = i / (float)BezierSteps;
+                        float u = 1f - t;
+                        line.Add(u * u * u * a + 3f * u * u * t * path.controlPointA +
+                                 3f * u * t * t * path.controlPointB + t * t * t * d);
+                    }
+                }
+                else
+                {
+                    line.AddRange(path.points);
+                }
+                for (int i = 1; i < line.Count; i++) Add(line[i - 1], line[i], halfWidth);
+            }
+        }
+
+        private void Add(Vector3 a, Vector3 b, float halfWidth)
+        {
+            int id = starts.Count;
+            starts.Add(a);
+            ends.Add(b);
+            halfWidths.Add(halfWidth);
+            int x0 = Mathf.FloorToInt((Mathf.Min(a.x, b.x) - halfWidth) / CellSize);
+            int x1 = Mathf.FloorToInt((Mathf.Max(a.x, b.x) + halfWidth) / CellSize);
+            int z0 = Mathf.FloorToInt((Mathf.Min(a.z, b.z) - halfWidth) / CellSize);
+            int z1 = Mathf.FloorToInt((Mathf.Max(a.z, b.z) + halfWidth) / CellSize);
+            for (int x = x0; x <= x1; x++)
+            for (int z = z0; z <= z1; z++)
+            {
+                long key = Key(x, z);
+                if (!cells.TryGetValue(key, out List<int> list)) cells[key] = list = new List<int>();
+                list.Add(id);
+            }
+        }
+
+        private static long Key(int x, int z) => ((long)x << 32) ^ (uint)z;
+
+        /// <summary>Quota del tratto più vicino in pianta, se il punto cade entro la sua semilarghezza.</summary>
+        public bool TryGetLineHeight(Vector3 point, out float height)
+        {
+            height = 0f;
+            long key = Key(Mathf.FloorToInt(point.x / CellSize), Mathf.FloorToInt(point.z / CellSize));
+            if (!cells.TryGetValue(key, out List<int> candidates)) return false;
+            float best = float.MaxValue;
+            bool found = false;
+            foreach (int id in candidates)
+            {
+                Vector2 a = new Vector2(starts[id].x, starts[id].z);
+                Vector2 b = new Vector2(ends[id].x, ends[id].z);
+                Vector2 p = new Vector2(point.x, point.z);
+                Vector2 ab = b - a;
+                float lengthSq = ab.sqrMagnitude;
+                float t = lengthSq > 1e-6f ? Mathf.Clamp01(Vector2.Dot(p - a, ab) / lengthSq) : 0f;
+                float distance = Vector2.Distance(p, a + ab * t);
+                if (distance > halfWidths[id] || distance >= best) continue;
+                best = distance;
+                height = Mathf.Lerp(starts[id].y, ends[id].y, t);
+                found = true;
+            }
+            return found;
         }
     }
 
@@ -1995,7 +2909,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 {
                     DeleteBakedRoads(splines[splineIndex], false);
                 }
-                Undo.DestroyObjectImmediate(child.gameObject);
+                CityGeneratedUndo.Destroy(child.gameObject);
                 removed = true;
             }
         }

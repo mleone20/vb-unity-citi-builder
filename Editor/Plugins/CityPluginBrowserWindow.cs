@@ -14,7 +14,7 @@ public class CityPluginBrowserWindow : EditorWindow
 {
     private Vector2 _scroll;
 
-    [MenuItem("Window/City Builder/Plugin Browser")]
+    [MenuItem("Tools/City Builder/Avanzate/Plugin", false, 102)]
     public static void ShowWindow()
     {
         GetWindow<CityPluginBrowserWindow>("Plugin Browser");

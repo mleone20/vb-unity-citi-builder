@@ -10,7 +10,7 @@ public enum RoadHierarchyLevel
     Highway
 }
 
-[CreateAssetMenu(fileName = "RoadProfile", menuName = "City Builder/Road Profile")]
+[CreateAssetMenu(fileName = "RoadProfile", menuName = "City Builder/Avanzate/Road Profile")]
 public class RoadProfile : ScriptableObject
 {
     public string displayName = "New Road Profile";

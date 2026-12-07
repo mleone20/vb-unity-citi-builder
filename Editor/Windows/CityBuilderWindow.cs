@@ -96,7 +96,7 @@ public class CityBuilderWindow : EditorWindow
         }
     }
 
-    [MenuItem("Window/City Builder/City Builder Tool")]
+    [MenuItem("Tools/City Builder/Avanzate/Strumenti completi", false, 100)]
     public static void ShowWindow()
     {
         CityBuilderWindow window = GetWindow<CityBuilderWindow>("City Builder Studio");
@@ -255,6 +255,82 @@ public class CityBuilderWindow : EditorWindow
     }
 
     // ── Top Bar ────────────────────────────────────────────────
+
+    /// <summary>
+    /// Motore delle strade: con uno stile si sceglie nella tavolozza (pagina Motore strade). Le città senza stile
+    /// (vecchia palette) lo scelgono qui.
+    /// </summary>
+    private void DrawRoadEngine(IReadOnlyList<RoadMeshEngineDescriptor> roadEngines)
+    {
+        CityStyle style = cityManager.GetStyle();
+        string activeId = CityRoadMeshGenerationHost.GetActiveEngineId(cityManager);
+        int engineIndex = 0;
+        string[] engineNames = new string[roadEngines.Count];
+        for (int i = 0; i < roadEngines.Count; i++)
+        {
+            engineNames[i] = roadEngines[i].displayName;
+            if (string.Equals(roadEngines[i].id, activeId, StringComparison.OrdinalIgnoreCase)) engineIndex = i;
+        }
+
+        if (style == null)
+        {
+            int selectedEngine = EditorGUILayout.Popup("Motore strade", engineIndex, engineNames);
+            if (selectedEngine != engineIndex)
+                CityRoadMeshGenerationHost.SetActiveEngineId(cityManager, roadEngines[selectedEngine].id);
+            (CityRoadMeshEngineRegistry.Create(roadEngines[selectedEngine].id) as IRoadMeshGenerationEngineEditorUI)?.DrawSettings(cityManager);
+            return;
+        }
+
+        bool own = cityManager.GetOverrideStyleRoadMeshes();
+        EditorGUILayout.BeginHorizontal();
+        EditorGUILayout.LabelField(new GUIContent("Motore strade", "Si sceglie nella tavolozza dello stile, pagina Motore strade."),
+            new GUIContent(engineNames[engineIndex] + (own ? "  (impostazioni della città)" : "  (dallo stile)")));
+        if (GUILayout.Button(new GUIContent("Tavolozza…", "Motore e impostazioni delle strade dello stile '" + style.name + "'"), GUILayout.Width(90)))
+            CityStylePaletteWindow.Open(style, CityStylePaletteWindow.Category.Engine);
+        EditorGUILayout.EndHorizontal();
+
+        if (own)
+        {
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            EditorGUILayout.LabelField("Questa città ha motore e impostazioni GeNa propri, salvati prima che passassero allo stile: " +
+                                       "la tavolozza non li cambia.", EditorStyles.wordWrappedMiniLabel);
+            if (GUILayout.Button(new GUIContent("Usa lo stile", "D'ora in poi motore e impostazioni vengono dallo stile '" + style.name + "'"),
+                    GUILayout.Width(90)))
+            {
+                Undo.RecordObject(cityManager, "Impostazioni strade dallo stile");
+                cityManager.SetOverrideStyleRoadMeshes(false);
+                EditorUtility.SetDirty(cityManager);
+            }
+            EditorGUILayout.EndHorizontal();
+        }
+    }
+
+    /// <summary>Set di dettaglio (arredo, traffico, parchi): con uno stile viene dallo stile e si cambia nella tavolozza.</summary>
+    private T DrawDetailSet<T>(string label, string tooltip, T current, T fromStyle, Action<T> setLegacy, CityStylePaletteWindow.Category page)
+        where T : UnityEngine.Object
+    {
+        CityStyle style = cityManager.GetStyle();
+        if (style == null)
+        {
+            T picked = (T)EditorGUILayout.ObjectField(new GUIContent(label, tooltip), current, typeof(T), false);
+            if (picked != current)
+            {
+                Undo.RecordObject(cityManager, label);
+                setLegacy(picked);
+                EditorUtility.SetDirty(cityManager);
+            }
+            return picked;
+        }
+        string text = current == null
+            ? "nessuno"
+            : current.name + (current == fromStyle ? "  (dallo stile)" : "  (della città: lo stile non ne ha)");
+        EditorGUILayout.BeginHorizontal();
+        EditorGUILayout.LabelField(new GUIContent(label, tooltip), new GUIContent(text));
+        if (GUILayout.Button(new GUIContent("Tavolozza…", "Si cambia nella tavolozza dello stile '" + style.name + "'"), GUILayout.Width(90)))
+            CityStylePaletteWindow.Open(style, page);
+        EditorGUILayout.EndHorizontal();
+        return current;
+    }
 
     private void DrawTopBar()
     {
@@ -594,9 +670,21 @@ public class CityBuilderWindow : EditorWindow
 
         EditorGUILayout.Space(6);
         DrawSubHeader("PROFILI STRADALI");
-        EditorGUILayout.HelpBox(
-            "I profili disponibili e quello predefinito si personalizzano nella tab CONFIG.",
-            MessageType.Info);
+        if (cityManager.GetStyle() is CityStyle roadStyle)
+        {
+            EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+            EditorGUILayout.LabelField("Tipi di strada, predefinito, misure e materiali: tavolozza dello stile '" + roadStyle.name + "'.",
+                EditorStyles.wordWrappedMiniLabel);
+            if (GUILayout.Button("Tavolozza…", GUILayout.Width(90)))
+                CityStylePaletteWindow.Open(roadStyle, CityStylePaletteWindow.Category.Sections);
+            EditorGUILayout.EndHorizontal();
+        }
+        else
+        {
+            EditorGUILayout.HelpBox(
+                "I profili disponibili e quello predefinito si personalizzano nella tab CONFIG.",
+                MessageType.Info);
+        }
 
         float globalWidth = EditorGUILayout.Slider("Larghezza Globale (fallback)", cityData.globalRoadWidth, 1f, 10f);
         if (globalWidth != cityData.globalRoadWidth)
@@ -685,38 +773,7 @@ public class CityBuilderWindow : EditorWindow
         }
         else
         {
-            int engineIndex = 0;
-            string[] engineNames = new string[roadEngines.Count];
-            for (int i = 0; i < roadEngines.Count; i++)
-            {
-                engineNames[i] = roadEngines[i].displayName;
-                if (string.Equals(
-                    roadEngines[i].id,
-                    CityRoadMeshGenerationHost.GetActiveEngineId(cityManager),
-                    StringComparison.OrdinalIgnoreCase))
-                {
-                    engineIndex = i;
-                }
-            }
-
-            int selectedEngine = EditorGUILayout.Popup("Motore strade", engineIndex, engineNames);
-            if (!string.Equals(
-                CityRoadMeshGenerationHost.GetActiveEngineId(cityManager),
-                roadEngines[selectedEngine].id,
-                StringComparison.OrdinalIgnoreCase))
-            {
-                CityRoadMeshGenerationHost.SetActiveEngineId(cityManager, roadEngines[selectedEngine].id);
-            }
-            if (!string.IsNullOrWhiteSpace(roadEngines[selectedEngine].description))
-            {
-                EditorGUILayout.HelpBox(roadEngines[selectedEngine].description, MessageType.None);
-            }
-
-            IRoadMeshGenerationEngine selectedEngineInstance =
-                CityRoadMeshEngineRegistry.Create(roadEngines[selectedEngine].id);
-            IRoadMeshGenerationEngineEditorUI engineUi =
-                selectedEngineInstance as IRoadMeshGenerationEngineEditorUI;
-            engineUi?.DrawSettings(cityManager);
+            DrawRoadEngine(roadEngines);
         }
 
         using (new EditorGUI.DisabledScope(roadEngines.Count == 0))
@@ -759,15 +816,9 @@ public class CityBuilderWindow : EditorWindow
 
         EditorGUILayout.Space(6);
         DrawSubHeader("ARREDO URBANO");
-        StreetFurnitureSet furnitureSet = (StreetFurnitureSet)EditorGUILayout.ObjectField(
-            new GUIContent("Street Furniture Set", "Regole di lampioni, semafori, alberi... lungo i marciapiedi."),
-            cityManager.GetStreetFurnitureSet(), typeof(StreetFurnitureSet), false);
-        if (furnitureSet != cityManager.GetStreetFurnitureSet())
-        {
-            Undo.RecordObject(cityManager, "Set Street Furniture");
-            cityManager.SetStreetFurnitureSet(furnitureSet);
-            EditorUtility.SetDirty(cityManager);
-        }
+        StreetFurnitureSet furnitureSet = DrawDetailSet("Arredo urbano", "Regole di lampioni, semafori, alberi... lungo i marciapiedi.",
+            cityManager.GetStreetFurnitureSet(), cityManager.GetStyle()?.streetFurniture, cityManager.SetStreetFurnitureSet,
+            CityStylePaletteWindow.Category.Furniture);
         using (new EditorGUI.DisabledScope(furnitureSet == null))
         {
             if (DrawActionButton("Genera Arredo Urbano", new Color(0.35f, 0.55f, 0.30f)))
@@ -784,15 +835,9 @@ public class CityBuilderWindow : EditorWindow
 
         EditorGUILayout.Space(6);
         DrawSubHeader("TRAFFICO");
-        TrafficSet trafficSet = (TrafficSet)EditorGUILayout.ObjectField(
-            new GUIContent("Traffic Set", "Veicoli statici in marcia (con code agli incroci) e in sosta."),
-            cityManager.GetTrafficSet(), typeof(TrafficSet), false);
-        if (trafficSet != cityManager.GetTrafficSet())
-        {
-            Undo.RecordObject(cityManager, "Set Traffic");
-            cityManager.SetTrafficSet(trafficSet);
-            EditorUtility.SetDirty(cityManager);
-        }
+        TrafficSet trafficSet = DrawDetailSet("Traffico", "Veicoli statici in marcia (con code agli incroci) e in sosta.",
+            cityManager.GetTrafficSet(), cityManager.GetStyle()?.traffic, cityManager.SetTrafficSet,
+            CityStylePaletteWindow.Category.Traffic);
         using (new EditorGUI.DisabledScope(trafficSet == null))
         {
             if (DrawActionButton("Genera Traffico", new Color(0.35f, 0.45f, 0.60f)))
@@ -927,15 +972,9 @@ public class CityBuilderWindow : EditorWindow
 
         EditorGUILayout.Space(6);
         DrawSubHeader("SPAZI APERTI");
-        OpenSpaceSet openSpaceSet = (OpenSpaceSet)EditorGUILayout.ObjectField(
-            new GUIContent("Open Space Set", "Parchi, cortili, lotti liberi e suolo degli isolati."),
-            cityManager.GetOpenSpaceSet(), typeof(OpenSpaceSet), false);
-        if (openSpaceSet != cityManager.GetOpenSpaceSet())
-        {
-            Undo.RecordObject(cityManager, "Set Open Space");
-            cityManager.SetOpenSpaceSet(openSpaceSet);
-            EditorUtility.SetDirty(cityManager);
-        }
+        OpenSpaceSet openSpaceSet = DrawDetailSet("Parchi e spazi aperti", "Parchi, cortili e lotti liberi.",
+            cityManager.GetOpenSpaceSet(), cityManager.GetStyle()?.openSpace, cityManager.SetOpenSpaceSet,
+            CityStylePaletteWindow.Category.Parks);
         using (new EditorGUI.DisabledScope(openSpaceSet == null))
         {
             if (DrawActionButton("Genera Spazi Aperti", new Color(0.30f, 0.55f, 0.30f)))
@@ -1352,10 +1391,7 @@ public class CityBuilderWindow : EditorWindow
                 MessageType.None);
             generateIsland = EditorGUILayout.Toggle("Genera isola", generateIsland);
             if (generateIsland)
-            {
-                islandMaterial = (Material)EditorGUILayout.ObjectField(
-                    "Materiale isola", islandMaterial, typeof(Material), false);
-            }
+                islandMaterial = RoundaboutIslandField(cityManager.GetStyle(), islandMaterial);
 
             float outerRadius = Mathf.Max(1f, islandRadius) + Mathf.Max(2f, carriagewayWidth);
             EditorGUILayout.LabelField(
@@ -1442,6 +1478,24 @@ public class CityBuilderWindow : EditorWindow
         Repaint();
     }
 
+    /// <summary>
+    /// Materiale dell'isola: con uno stile viene dalla tavolozza (Strade › Suolo e rotonde) e qui si vede soltanto;
+    /// le città senza stile lo scelgono per nodo.
+    /// </summary>
+    internal static Material RoundaboutIslandField(CityStyle style, Material nodeMaterial)
+    {
+        if (style == null)
+            return (Material)EditorGUILayout.ObjectField("Materiale isola", nodeMaterial, typeof(Material), false);
+        EditorGUILayout.BeginHorizontal();
+        Material material = style.roundaboutIslandMaterial;
+        EditorGUILayout.LabelField(new GUIContent("Materiale isola", "Uguale per tutte le rotonde dello stile: si cambia nella tavolozza."),
+            new GUIContent(material != null ? material.name + "  (dallo stile)" : "nessuno nello stile"));
+        if (GUILayout.Button("Tavolozza…", GUILayout.Width(90)))
+            CityStylePaletteWindow.Open(style, CityStylePaletteWindow.Category.Roads);
+        EditorGUILayout.EndHorizontal();
+        return nodeMaterial;
+    }
+
     private void DrawPluginPanels()
     {
         IReadOnlyList<ICityBuilderPanelExtension> panels = CityEditorExtensionRegistry.PanelExtensions;
@@ -1496,6 +1550,20 @@ public class CityBuilderWindow : EditorWindow
         }
 
         currentPalette = cityData.GetPalette();
+        if (currentPalette is CityStyle paletteStyle)
+        {
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.LabelField($"Stile '{paletteStyle.name}': {paletteStyle.ZoneTypes.Count} zone, " +
+                                       $"{paletteStyle.RoadProfiles.Count} tipi di strada. Si modificano nella tavolozza.",
+                EditorStyles.wordWrappedMiniLabel);
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("Zone ed edifici")) CityStylePaletteWindow.Open(paletteStyle, CityStylePaletteWindow.Category.Buildings);
+            if (GUILayout.Button("Tipi di strada")) CityStylePaletteWindow.Open(paletteStyle, CityStylePaletteWindow.Category.Sections);
+            if (GUILayout.Button("Regole delle zone")) CityStylePaletteWindow.Open(paletteStyle, CityStylePaletteWindow.Category.Zoning);
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.EndVertical();
+            return;
+        }
         EditorGUILayout.HelpBox(
             "Gli strumenti del City Builder mostreranno esclusivamente gli elementi configurati qui.",
             MessageType.Info);

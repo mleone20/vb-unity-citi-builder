@@ -68,7 +68,10 @@ public sealed class ModularBuildingPlan
 /// stile. Ogni piano ha un anello di moduli di facciata sul perimetro della sua sagoma; i
 /// gradoni (<see cref="ModularSetback"/>) restringono la sagoma oltre una quota e la parte
 /// scoperta del piano sottostante diventa terrazza con tegole e parapetti. Ogni edificio usa un
-/// modulo di facciata principale, con variazioni per colonna. Deterministico per seme.
+/// modulo di facciata principale, con variazioni per colonna. I pezzi possono occupare più moduli in
+/// larghezza e (le facciate) più piani: ogni fila si riempie con i pezzi che entrano nello spazio libero e,
+/// se nessun pezzo occupa un solo modulo o un solo piano, impronta e piani si arrotondano a multipli del
+/// pezzo più piccolo. Deterministico per seme.
 /// </para>
 /// </summary>
 public static class ModularBuildingPlanner
@@ -111,6 +114,16 @@ public static class ModularBuildingPlanner
         return best;
     }
 
+    /// <summary>
+    /// Altezza massima di un edificio del kit su un'impronta di <paramref name="modulesX"/> × <paramref name="modulesZ"/>
+    /// moduli: <see cref="ModularBuildingKit.maxSlenderness"/> volte il lato corto (infinita se il limite è 0).
+    /// </summary>
+    public static float MaxHeightFor(ModularBuildingKit kit, int modulesX, int modulesZ)
+    {
+        if (kit == null || kit.maxSlenderness <= 0f || modulesX < 1 || modulesZ < 1) return float.MaxValue;
+        return kit.maxSlenderness * Mathf.Min(modulesX, modulesZ) * Mathf.Max(0.5f, kit.moduleWidth);
+    }
+
     public static int FloorsFor(ModularGrid grid, ModularBuildingStyle style, float targetHeight)
     {
         int floors = 1 + Mathf.Max(0, Mathf.RoundToInt((targetHeight - grid.groundFloorHeight) / grid.floorHeight));
@@ -119,11 +132,51 @@ public static class ModularBuildingPlanner
         return Mathf.Clamp(floors, min, max);
     }
 
+    /// <summary>
+    /// Passo della griglia richiesto dai pezzi: se nessun pezzo occupa un solo modulo (o un solo piano), le misure
+    /// dell'edificio si arrotondano a multipli del pezzo più piccolo, così le facciate si chiudono senza buchi.
+    /// </summary>
+    public static int ModuleStep(ModularBuildingStyle style)
+    {
+        if (style == null) return 1;
+        int step = MinModules(style.facade);
+        int ground = MinModules(style.groundFloor);
+        if (ground > 0) step = step > 0 ? Mathf.Max(step, ground) : ground;
+        return Mathf.Max(1, step);
+    }
+
+    public static int FloorStep(ModularBuildingStyle style)
+    {
+        if (style == null || style.facade == null) return 1;
+        int min = int.MaxValue;
+        foreach (ModularPiece piece in style.facade)
+            if (piece != null && piece.weight > 0f) min = Mathf.Min(min, piece.Floors);
+        return min == int.MaxValue ? 1 : min;
+    }
+
+    private static int MinModules(List<ModularPiece> pieces)
+    {
+        if (pieces == null) return 0;
+        int min = int.MaxValue;
+        foreach (ModularPiece piece in pieces)
+            if (piece != null && piece.weight > 0f) min = Mathf.Min(min, piece.Modules);
+        return min == int.MaxValue ? 0 : min;
+    }
+
     public static ModularBuildingPlan Plan(ModularGrid grid, ModularBuildingStyle style,
         int modulesX, int modulesZ, float targetHeight, int seed)
     {
         var plan = new ModularBuildingPlan();
         if (style == null || modulesX < 1 || modulesZ < 1) return plan;
+
+        // Pezzi larghi più moduli: impronta a multipli del pezzo più stretto (l'edificio resta centrato nel lotto).
+        int step = ModuleStep(style);
+        if (step > 1)
+        {
+            if (modulesX < step || modulesZ < step) return plan;
+            modulesX -= modulesX % step;
+            modulesZ -= modulesZ % step;
+        }
 
         float m = grid.moduleWidth;
         plan.modulesX = modulesX;
@@ -131,39 +184,46 @@ public static class ModularBuildingPlanner
         plan.width = modulesX * m;
         plan.depth = modulesZ * m;
         plan.floors = FloorsFor(grid, style, targetHeight);
+        int floorStep = FloorStep(style);
+        if (floorStep > 1 && plan.floors > 1)
+        {
+            int upper = plan.floors - 1;
+            upper = Mathf.Max(floorStep, upper - upper % floorStep);
+            plan.floors = 1 + upper;
+        }
 
         var rects = new Rect[plan.floors];
-        for (int k = 0; k < plan.floors; k++) rects[k] = Footprint(grid, style, modulesX, modulesZ, k);
+        for (int k = 0; k < plan.floors; k++) rects[k] = Footprint(grid, style, modulesX, modulesZ, k, step);
 
         uint buildingHash = Hash(seed, 1, modulesX, modulesZ);
         int mainFacade = PickPiece(style.facade, Random01(buildingHash, 1));
+
+        // Celle di facciata già occupate da un pezzo alto più piani: [lato][piano][colonna].
+        var covered = new bool[4][,];
+        for (int s = 0; s < 4; s++) covered[s] = new bool[plan.floors, s < 2 ? modulesX : modulesZ];
 
         for (int k = 0; k < plan.floors; k++)
         {
             Rect r = rects[k];
             float y = grid.FloorBase(k);
             bool ground = k == 0;
-            int entranceColumn = (r.x0 + r.x1 - 1) / 2;
+
+            // Piani sopra con la stessa sagoma: quanti piani può occupare un pezzo che parte da qui.
+            int sameShape = 1;
+            while (!ground && k + sameShape < plan.floors && rects[k + sameShape].Equals(r)) sameShape++;
 
             // Fronte (-Z), retro (+Z), sinistra (-X), destra (+X).
-            for (int i = r.x0; i < r.x1; i++)
-            {
-                AddWall(plan, style, grid, ground, mainFacade, seed, 0, i, CellX(grid, modulesX, i), y,
-                    -plan.depth * 0.5f + r.z0 * m, 180f, true, ground && i == entranceColumn);
-                AddWall(plan, style, grid, ground, mainFacade, seed, 1, i, CellX(grid, modulesX, i), y,
-                    -plan.depth * 0.5f + r.z1 * m, 0f, true, false);
-            }
-            for (int j = r.z0; j < r.z1; j++)
-            {
-                AddWall(plan, style, grid, ground, mainFacade, seed, 2, j, -plan.width * 0.5f + r.x0 * m, y,
-                    CellZ(grid, modulesZ, j), -90f, false, false);
-                AddWall(plan, style, grid, ground, mainFacade, seed, 3, j, -plan.width * 0.5f + r.x1 * m, y,
-                    CellZ(grid, modulesZ, j), 90f, false, false);
-            }
+            var walls = new WallRow { plan = plan, style = style, grid = grid, ground = ground, mainFacade = mainFacade, seed = seed,
+                floor = k, maxFloors = ground ? 1 : sameShape, y = y };
+            walls.Fill(0, covered[0], r.x0, r.x1, -plan.depth * 0.5f + r.z0 * m, 180f, true, ground);
+            walls.Fill(1, covered[1], r.x0, r.x1, -plan.depth * 0.5f + r.z1 * m, 0f, true, false);
+            walls.Fill(2, covered[2], r.z0, r.z1, -plan.width * 0.5f + r.x0 * m, -90f, false, false);
+            walls.Fill(3, covered[3], r.z0, r.z1, -plan.width * 0.5f + r.x1 * m, 90f, false, false);
 
             // Tetti: celle della sagoma non coperte dal piano superiore.
             bool top = k == plan.floors - 1;
             float roofY = y + grid.FloorHeight(k);
+            var edges = new List<Vector3Int>(); // (lato, colonna lungo il bordo, fila)
             for (int i = r.x0; i < r.x1; i++)
             for (int j = r.z0; j < r.z1; j++)
             {
@@ -173,10 +233,10 @@ public static class ModularBuildingPlanner
                 int tile = PickPiece(style.roofTiles, Random01(cellHash, 1));
                 if (tile >= 0) Add(plan, ModularPieceRole.RoofTile, tile, new Vector3(cx, roofY, cz), 0f);
 
-                if (!r.Contains(i, j - 1)) AddParapet(plan, style, cellHash, 0, new Vector3(cx, roofY, cz - m * 0.5f), 180f);
-                if (!r.Contains(i, j + 1)) AddParapet(plan, style, cellHash, 1, new Vector3(cx, roofY, cz + m * 0.5f), 0f);
-                if (!r.Contains(i - 1, j)) AddParapet(plan, style, cellHash, 2, new Vector3(cx - m * 0.5f, roofY, cz), -90f);
-                if (!r.Contains(i + 1, j)) AddParapet(plan, style, cellHash, 3, new Vector3(cx + m * 0.5f, roofY, cz), 90f);
+                if (!r.Contains(i, j - 1)) edges.Add(new Vector3Int(0, i, j));
+                if (!r.Contains(i, j + 1)) edges.Add(new Vector3Int(1, i, j));
+                if (!r.Contains(i - 1, j)) edges.Add(new Vector3Int(2, j, i));
+                if (!r.Contains(i + 1, j)) edges.Add(new Vector3Int(3, j, i));
 
                 if (style.roofProps.Count > 0 && Random01(cellHash, 5) < style.roofPropDensity)
                 {
@@ -186,12 +246,13 @@ public static class ModularBuildingPlanner
                             Mathf.Floor(Random01(cellHash, 7) * 4f) * 90f);
                 }
             }
+            AddParapets(plan, style, grid, seed, k, roofY, edges);
             if (top) plan.height = roofY;
         }
         return plan;
     }
 
-    private static Rect Footprint(ModularGrid grid, ModularBuildingStyle style, int nx, int nz, int floor)
+    private static Rect Footprint(ModularGrid grid, ModularBuildingStyle style, int nx, int nz, int floor, int step)
     {
         float baseY = grid.FloorBase(floor);
         int inset = 0;
@@ -199,47 +260,170 @@ public static class ModularBuildingPlanner
             foreach (ModularSetback setback in style.setbacks)
                 if (setback != null && baseY >= setback.aboveHeight - 1e-3f)
                     inset = Mathf.Max(inset, setback.insetModules);
-        inset = Mathf.Max(0, Mathf.Min(inset, Mathf.Min((nx - 1) / 2, (nz - 1) / 2)));
+        // Con pezzi larghi più moduli il rientro resta un multiplo del passo, e la sagoma almeno un passo per lato.
+        int maxInset = Mathf.Max(0, Mathf.Min((nx - step) / 2, (nz - step) / 2));
+        inset = Mathf.Max(0, Mathf.Min(inset, maxInset));
+        if (step > 1) inset -= inset % step;
         return new Rect { x0 = inset, x1 = nx - inset, z0 = inset, z1 = nz - inset };
     }
 
-    private static void AddWall(ModularBuildingPlan plan, ModularBuildingStyle style, ModularGrid grid, bool ground,
-        int mainFacade, int seed, int side, int column, float x, float y, float z, float yaw, bool alongX, bool entrance)
+    /// <summary>Riempie una fila di facciata con pezzi che occupano uno o più moduli (e uno o più piani).</summary>
+    private struct WallRow
     {
-        Vector3 position = new Vector3(x, y, z);
-        uint columnHash = Hash(seed, 3, side, column);
-        if (ground)
+        public ModularBuildingPlan plan;
+        public ModularBuildingStyle style;
+        public ModularGrid grid;
+        public bool ground;
+        public int mainFacade;
+        public int seed;
+        public int floor;
+        public int maxFloors;
+        public float y;
+
+        public void Fill(int side, bool[,] covered, int from, int to, float line, float yaw, bool alongX, bool front)
         {
-            if (entrance && side == 0 && style.entrances.Count > 0)
+            int count = alongX ? plan.modulesX : plan.modulesZ;
+            if (front && ground && style.entrances.Count > 0)
             {
-                int door = PickPiece(style.entrances, Random01(columnHash, 1));
-                if (door >= 0) { Add(plan, ModularPieceRole.Entrance, door, position, yaw); return; }
+                // Ingresso al centro del fronte, allineato al passo così i lati si chiudono.
+                int door = PickPiece(style.entrances, Random01(Hash(seed, 3, side, (from + to - 1) / 2), 1));
+                if (door >= 0)
+                {
+                    int width = Mathf.Min(style.entrances[door].Modules, to - from);
+                    int step = Mathf.Max(1, ModuleStep(style));
+                    int start = from + (to - from - width) / 2;
+                    if (step > 1) start = from + ((start - from) / step) * step;
+                    Place(ModularPieceRole.Entrance, door, false, side, covered, start, width, 1, count, line, yaw, alongX);
+                }
             }
-            if (style.groundFloor.Count > 0)
+
+            for (int c = from; c < to; c++)
             {
-                int shop = PickPiece(style.groundFloor, Random01(columnHash, 2));
-                if (shop >= 0) { Add(plan, ModularPieceRole.GroundFloor, shop, position, yaw); return; }
+                if (covered[floor, c]) continue;
+                int run = 0;
+                while (c + run < to && !covered[floor, c + run]) run++;
+                uint columnHash = Hash(seed, 3, side, c);
+
+                List<ModularPiece> list;
+                ModularPieceRole role;
+                bool fromFacade = false;
+                int preferred;
+                if (ground && style.groundFloor.Count > 0)
+                {
+                    list = style.groundFloor;
+                    role = ModularPieceRole.GroundFloor;
+                    preferred = PickPiece(list, Random01(columnHash, 2));
+                }
+                else
+                {
+                    list = style.facade;
+                    role = ground ? ModularPieceRole.GroundFloor : ModularPieceRole.Facade;
+                    fromFacade = true;
+                    preferred = mainFacade;
+                    if (list.Count > 1 && Random01(columnHash, 3) < style.facadeVariation)
+                        preferred = PickPiece(list, Random01(columnHash, 4));
+                }
+
+                int piece = Fit(list, preferred, run, maxFloors, Random01(columnHash, 8));
+                if (piece < 0) continue;
+                int modules = Mathf.Min(list[piece].Modules, run);
+                int floors = Mathf.Min(list[piece].Floors, maxFloors);
+                Place(role, piece, fromFacade, side, covered, c, modules, floors, count, line, yaw, alongX);
+                c += modules - 1;
             }
         }
 
-        int piece = mainFacade;
-        if (style.facade.Count > 1 && Random01(columnHash, 3) < style.facadeVariation)
-            piece = PickPiece(style.facade, Random01(columnHash, 4));
-        if (piece >= 0)
+        private void Place(ModularPieceRole role, int piece, bool fromFacade, int side, bool[,] covered, int start, int modules,
+            int floors, int count, float line, float yaw, bool alongX)
         {
+            for (int f = 0; f < floors && floor + f < covered.GetLength(0); f++)
+            for (int c = start; c < start + modules && c < covered.GetLength(1); c++)
+                covered[floor + f, c] = true;
+            float center = alongX
+                ? (CellX(grid, count, start) + CellX(grid, count, start + modules - 1)) * 0.5f
+                : (CellZ(grid, count, start) + CellZ(grid, count, start + modules - 1)) * 0.5f;
+            Vector3 position = alongX ? new Vector3(center, y, line) : new Vector3(line, y, center);
             plan.pieces.Add(new ModularPiecePlacement
             {
-                role = ground ? ModularPieceRole.GroundFloor : ModularPieceRole.Facade,
-                fromFacadeList = true, pieceIndex = piece, localPosition = position, localYaw = yaw
+                role = role, fromFacadeList = fromFacade, pieceIndex = piece, localPosition = position, localYaw = yaw
             });
         }
     }
 
-    private static void AddParapet(ModularBuildingPlan plan, ModularBuildingStyle style, uint cellHash, int side,
-        Vector3 position, float yaw)
+    /// <summary>
+    /// Il pezzo preferito se entra nello spazio (moduli liberi e piani disponibili); altrimenti uno a caso tra
+    /// quelli che entrano; se nessuno entra, il più piccolo.
+    /// </summary>
+    private static int Fit(List<ModularPiece> pieces, int preferred, int freeModules, int freeFloors, float random01)
     {
-        int piece = PickPiece(style.parapets, Random01(cellHash, 10 + side));
-        if (piece >= 0) Add(plan, ModularPieceRole.Parapet, piece, position, yaw);
+        if (pieces == null || pieces.Count == 0) return -1;
+        bool Fits(int i) => pieces[i] != null && pieces[i].weight > 0f && pieces[i].Modules <= freeModules && pieces[i].Floors <= freeFloors;
+        if (preferred >= 0 && preferred < pieces.Count && Fits(preferred)) return preferred;
+
+        float total = 0f;
+        for (int i = 0; i < pieces.Count; i++) if (Fits(i)) total += pieces[i].weight;
+        if (total > 0f)
+        {
+            float r = random01 * total;
+            int last = -1;
+            for (int i = 0; i < pieces.Count; i++)
+            {
+                if (!Fits(i)) continue;
+                last = i;
+                r -= pieces[i].weight;
+                if (r < 0f) return i;
+            }
+            return last;
+        }
+
+        int smallest = -1;
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            if (pieces[i] == null || pieces[i].weight <= 0f) continue;
+            if (smallest < 0 || pieces[i].Modules * pieces[i].Floors < pieces[smallest].Modules * pieces[smallest].Floors) smallest = i;
+        }
+        return smallest;
+    }
+
+    /// <summary>Parapetti lungo i bordi del tetto: tratti consecutivi riempiti con pezzi di uno o più moduli.</summary>
+    private static void AddParapets(ModularBuildingPlan plan, ModularBuildingStyle style, ModularGrid grid, int seed, int floor,
+        float roofY, List<Vector3Int> edges)
+    {
+        if (style.parapets.Count == 0 || edges.Count == 0) return;
+        // Ordina per lato, fila, colonna: i tratti consecutivi diventano contigui.
+        edges.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.z != b.z ? a.z.CompareTo(b.z) : a.y.CompareTo(b.y));
+        float m = grid.moduleWidth;
+        for (int e = 0; e < edges.Count;)
+        {
+            int run = 1;
+            while (e + run < edges.Count && edges[e + run].x == edges[e].x && edges[e + run].z == edges[e].z &&
+                   edges[e + run].y == edges[e].y + run) run++;
+            int side = edges[e].x, row = edges[e].z;
+            for (int done = 0; done < run;)
+            {
+                int column = edges[e].y + done;
+                uint cellHash = side < 2 ? Hash(seed, 2, floor * 4096 + column, row) : Hash(seed, 2, floor * 4096 + row, column);
+                int preferred = PickPiece(style.parapets, Random01(cellHash, 10 + side));
+                int piece = Fit(style.parapets, preferred, run - done, 1, Random01(cellHash, 14));
+                if (piece < 0) break;
+                int modules = Mathf.Min(style.parapets[piece].Modules, run - done);
+                float along = side < 2
+                    ? (CellX(grid, plan.modulesX, column) + CellX(grid, plan.modulesX, column + modules - 1)) * 0.5f
+                    : (CellZ(grid, plan.modulesZ, column) + CellZ(grid, plan.modulesZ, column + modules - 1)) * 0.5f;
+                Vector3 position;
+                float yaw;
+                switch (side)
+                {
+                    case 0: position = new Vector3(along, roofY, CellZ(grid, plan.modulesZ, row) - m * 0.5f); yaw = 180f; break;
+                    case 1: position = new Vector3(along, roofY, CellZ(grid, plan.modulesZ, row) + m * 0.5f); yaw = 0f; break;
+                    case 2: position = new Vector3(CellX(grid, plan.modulesX, row) - m * 0.5f, roofY, along); yaw = -90f; break;
+                    default: position = new Vector3(CellX(grid, plan.modulesX, row) + m * 0.5f, roofY, along); yaw = 90f; break;
+                }
+                Add(plan, ModularPieceRole.Parapet, piece, position, yaw);
+                done += modules;
+            }
+            e += run;
+        }
     }
 
     private static void Add(ModularBuildingPlan plan, ModularPieceRole role, int index, Vector3 position, float yaw)

@@ -56,7 +56,7 @@ public sealed class CityBuilderAssetsWindow : EditorWindow
     private string selectedTag = string.Empty;
     private bool needsRefresh;
 
-    [MenuItem("Window/City Builder/City Builder Assets")]
+    [MenuItem("Tools/City Builder/Avanzate/Asset", false, 101)]
     public static void ShowWindow()
     {
         CityBuilderAssetsWindow window = GetWindow<CityBuilderAssetsWindow>();

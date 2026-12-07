@@ -3,7 +3,7 @@ using BSCCityBuilder.Core;
 
 namespace BSCCityBuilder.Generation
 {
-[CreateAssetMenu(fileName = "GridFillLayout", menuName = "City Builder/Layout Operations/Grid Fill")]
+[CreateAssetMenu(fileName = "GridFillLayout", menuName = "City Builder/Avanzate/Layout Operations/Grid Fill")]
 public class GridFillBlockLayoutOperation : BlockLayoutOperation
 {
     [Min(1)] public int maximumRows = 8;

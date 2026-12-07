@@ -244,6 +244,11 @@ public static class CityGenerationPipelineHost
         CityGenerationContext context = BuildContext(manager, processConfig);
         CityPluginSettings settings = CityPluginSettingsEditorUtility.GetOrCreateSettings();
 
+        // La generazione completa sostituisce la città: senza svuotare, i generatori che passano dagli step
+        // (es. American) riuserebbero i nodi di prima e sommerebbero le strade a quelle vecchie.
+        if (manager != null && context.cityData != null && manager.GetCityData() == context.cityData)
+            manager.ClearForRegeneration();
+
         ICityProcessPlugin processPlugin = CityPluginRegistry.Create<ICityProcessPlugin>(CityPluginCategory.Process, settings.GetActivePluginId(CityPluginCategory.Process));
         if (processPlugin != null)
         {

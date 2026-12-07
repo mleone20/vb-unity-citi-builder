@@ -59,7 +59,7 @@ public static class TrafficHost
         Clear(manager);
         var root = new GameObject(OutputRootName);
         root.transform.SetParent(manager.transform, false);
-        Undo.RegisterCreatedObjectUndo(root, "Generate Traffic");
+        CityGeneratedUndo.RegisterCreated(root, "Generate Traffic");
 
         var groups = new Dictionary<int, Transform>();
         foreach (TrafficInstance vehicle in plan.vehicles)
@@ -85,8 +85,10 @@ public static class TrafficHost
                 result.missingPrefab++;
                 continue;
             }
-            spawned.transform.SetPositionAndRotation(vehicle.position, vehicle.rotation * prefab.transform.rotation);
+            spawned.transform.SetPositionAndRotation(vehicle.position,
+                vehicle.rotation * PrefabForwardUtility.Correction(rule.forward) * prefab.transform.rotation);
             spawned.transform.localScale = prefab.transform.localScale;
+            CityGeneratedUndo.RecordPrefabInstance(spawned);
             if (vehicle.parked) result.parked++; else result.moving++;
         }
 
@@ -111,7 +113,7 @@ public static class TrafficHost
         if (manager == null) return false;
         Transform existing = manager.transform.Find(OutputRootName);
         if (existing == null) return false;
-        Undo.DestroyObjectImmediate(existing.gameObject);
+        CityGeneratedUndo.Destroy(existing.gameObject);
         return true;
     }
 }

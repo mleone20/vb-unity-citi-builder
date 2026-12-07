@@ -8,7 +8,7 @@ namespace BSCCityBuilder.Generation
 /// strada, poi tagli perpendicolari) e sceglie per ognuna il prefab che ci entra.
 /// I pezzi interni senza accesso alla strada diventano cortili.
 /// </summary>
-[CreateAssetMenu(fileName = "SubdivisionLayout", menuName = "City Builder/Layout Operations/Subdivision")]
+[CreateAssetMenu(fileName = "SubdivisionLayout", menuName = "City Builder/Avanzate/Layout Operations/Subdivision")]
 public class SubdivisionBlockLayoutOperation : BlockLayoutOperation
 {
     public CityLotSubdivisionSettings settings = new CityLotSubdivisionSettings();

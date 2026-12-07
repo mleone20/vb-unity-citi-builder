@@ -8,7 +8,7 @@ public sealed class CityBuilderSetupWindow : EditorWindow
 {
     private Vector2 _scroll;
 
-    [MenuItem("Window/City Builder/Setup")]
+    [MenuItem("Tools/City Builder/Avanzate/Esempi", false, 103)]
     public static void ShowWindow()
     {
         CityBuilderSetupWindow window = GetWindow<CityBuilderSetupWindow>("City Builder Setup");

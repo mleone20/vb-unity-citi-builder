@@ -67,6 +67,62 @@ public sealed class ModularBuildingTests
     }
 
     [Test]
+    public void Planner_WidePiecesSnapTheFootprintAndCoverTwoFloors()
+    {
+        // Come New Gen Urban: facciate 2×2, piano terra e parapetti larghi 2 moduli.
+        var style = new ModularBuildingStyle
+        {
+            minFloors = 1, maxFloors = 100,
+            groundFloor = { new ModularPiece { modules = 2 } },
+            entrances = { new ModularPiece { modules = 2 } },
+            facade = { new ModularPiece { modules = 2, floors = 2 } },
+            parapets = { new ModularPiece { modules = 2 } },
+            roofTiles = { new ModularPiece() }
+        };
+        ModularBuildingPlan plan = ModularBuildingPlanner.Plan(Grid, style, 5, 3, 12f, 7);
+
+        Assert.That(plan.modulesX, Is.EqualTo(4), "5 moduli → 4: multiplo del pezzo più stretto");
+        Assert.That(plan.modulesZ, Is.EqualTo(2));
+        Assert.That(plan.floors, Is.EqualTo(3), "piano terra + 2 piani coperti da un pezzo alto due");
+        Assert.That(Count(plan, ModularPieceRole.Entrance), Is.EqualTo(1));
+        Assert.That(Count(plan, ModularPieceRole.GroundFloor), Is.EqualTo(5), "perimetro 12 moduli: ingresso 2 + 5 pezzi da 2");
+        Assert.That(Count(plan, ModularPieceRole.Facade), Is.EqualTo(6), "una sola fila di pezzi 2×2 per i due piani");
+        Assert.That(Count(plan, ModularPieceRole.Parapet), Is.EqualTo(6));
+        Assert.That(Count(plan, ModularPieceRole.RoofTile), Is.EqualTo(8));
+        foreach (ModularPiecePlacement piece in plan.pieces)
+        {
+            if (piece.role != ModularPieceRole.Facade) continue;
+            Assert.That(piece.localPosition.y, Is.EqualTo(4.5f).Within(1e-4f), "le facciate partono dal primo piano");
+            if (Mathf.Approximately(piece.localYaw, 180f))
+                Assert.That(Mathf.Abs(piece.localPosition.x), Is.EqualTo(4f).Within(1e-4f), "centrate sulla coppia di moduli");
+        }
+    }
+
+    [Test]
+    public void Planner_MixedPieceSizesCoverEveryCellOnce()
+    {
+        var style = new ModularBuildingStyle
+        {
+            minFloors = 1, maxFloors = 100, facadeVariation = 0.6f,
+            facade = { new ModularPiece { modules = 2, floors = 2, weight = 3f }, new ModularPiece(), new ModularPiece { modules = 3 } }
+        };
+        for (int seed = 0; seed < 20; seed++)
+        {
+            ModularBuildingPlan plan = ModularBuildingPlanner.Plan(Grid, style, 7, 5, 30f, seed);
+            Assert.That(plan.modulesX, Is.EqualTo(7), "c'è un pezzo da un modulo: niente arrotondamento");
+            int area = 0;
+            foreach (ModularPiecePlacement piece in plan.pieces)
+            {
+                if (piece.role != ModularPieceRole.Facade && piece.role != ModularPieceRole.GroundFloor) continue;
+                ModularPiece used = ModularBuildingPlanner.ListFor(style, piece)[piece.pieceIndex];
+                int floors = piece.role == ModularPieceRole.GroundFloor ? 1 : used.Floors;
+                area += used.Modules * floors;
+            }
+            Assert.That(area, Is.EqualTo(24 * plan.floors), $"seme {seed}: ogni cella della facciata coperta una volta");
+        }
+    }
+
+    [Test]
     public void PickStyle_UsesHeightRangeAndFallsBackToNearest()
     {
         var styles = new List<ModularBuildingStyle>

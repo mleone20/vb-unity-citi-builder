@@ -75,6 +75,8 @@ public sealed class StreetFurnitureRule
 
     [Tooltip("Prefab tra cui scegliere a caso (deterministico).")]
     public List<GameObject> prefabs = new List<GameObject>();
+    [Tooltip("Dove guarda il davanti del prefab (muso, seduta...). Il City Builder usa +Z: con un altro asse il prefab viene ruotato al piazzamento.")]
+    public PrefabForward forward = PrefabForward.PlusZ;
 
     public StreetFurniturePlacement placement = StreetFurniturePlacement.AlongSidewalk;
 
@@ -87,6 +89,12 @@ public sealed class StreetFurnitureRule
     [Min(0f)] public float minSidewalkWidth = 1.5f;
     [Tooltip("Numero minimo di strade nel nodo (angoli e rami d'incrocio).")]
     [Range(2, 6)] public int minNodeDegree = 3;
+    [Tooltip("Se non vuoto, la regola vale solo davanti agli isolati di queste zone (es. alberi nelle zone " +
+             "residenziali e non in centro). Dove il marciapiede non costeggia un isolato non piazza nulla.")]
+    public List<ZoneType> onlyZones = new List<ZoneType>();
+    [Tooltip("Quota dei tratti di strada (per lato) su cui la regola è attiva: 1 = tutti, 0,4 = circa 4 su 10. " +
+             "La scelta vale per tutto il tratto: una strada ha i suoi alberi oppure non ne ha.")]
+    [Range(0f, 1f)] public float streetShare = 1f;
 
     [Header("Passo (lungo il marciapiede)")]
     [Min(1f)] public float spacing = 25f;
@@ -125,7 +133,7 @@ public sealed class StreetFurnitureRule
 /// Insieme di regole di arredo urbano (lampioni, semafori, alberi, panchine...)
 /// piazzate lungo i marciapiedi generati dalla sezione stradale dei RoadProfile.
 /// </summary>
-[CreateAssetMenu(fileName = "StreetFurnitureSet", menuName = "City Builder/Street Furniture Set")]
+[CreateAssetMenu(fileName = "StreetFurnitureSet", menuName = "City Builder/Avanzate/Street Furniture Set")]
 public class StreetFurnitureSet : ScriptableObject
 {
     public int seed = 1;

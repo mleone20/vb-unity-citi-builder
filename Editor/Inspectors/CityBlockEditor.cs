@@ -188,6 +188,7 @@ public class CityBlockEditor
             }
         }
 
+        BSCCityBuilder.Editor.Roads.BlockGroundBuilder.Rebuild(manager, null);
         Debug.Log($"[CityBlockEditor] {suggestedBlocks.Count} blocchi confermati!");
         suggestedBlocks.Clear();
         showingPreview = false;

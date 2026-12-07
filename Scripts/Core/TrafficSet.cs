@@ -23,6 +23,8 @@ public sealed class TrafficRule
     public bool enabled = true;
     [Tooltip("Varianti del veicolo (scelta casuale).")]
     public List<GameObject> prefabs = new List<GameObject>();
+    [Tooltip("Dove guarda il davanti del prefab (muso, seduta...). Il City Builder usa +Z: con un altro asse il prefab viene ruotato al piazzamento.")]
+    public PrefabForward forward = PrefabForward.PlusZ;
     public TrafficPlacement placement = TrafficPlacement.DrivingLanes;
     public RoadLevelMask roadLevels = RoadLevelMask.LocalStreet | RoadLevelMask.MainRoad | RoadLevelMask.Highway;
 
@@ -61,7 +63,7 @@ public sealed class TrafficRule
 /// Veicoli statici sulla rete (in marcia e in sosta), piazzati sulle corsie definite dalla sezione
 /// stradale dei RoadProfile. Si assegna al CityManager.
 /// </summary>
-[CreateAssetMenu(fileName = "TrafficSet", menuName = "City Builder/Traffic Set")]
+[CreateAssetMenu(fileName = "TrafficSet", menuName = "City Builder/Avanzate/Traffic Set")]
 public class TrafficSet : ScriptableObject
 {
     public int seed = 1;
