@@ -270,13 +270,16 @@ public static class RoadDetailGeometry
             nodeHalfWidth[entry.Key] = widest;
             if (arms.Count < 2 || (roundaboutNodes != null && roundaboutNodes.Contains(entry.Key))) continue;
             arms.Sort((a, b) => a.angle.CompareTo(b.angle));
+            // Angoli alla quota delle strade che arrivano (non piani alla quota del nodo).
+            var heights = new JunctionHeightField(centres[entry.Key]);
+            foreach (Arm arm in arms) heights.AddArm(states[arm.pathIndex].path.points, arm.atStart);
             for (int i = 0; i < arms.Count; i++)
             {
                 Arm a = arms[i];
                 Arm b = arms[(i + 1) % arms.Count];
                 float theta = b.angle - a.angle;
                 if (theta <= 0f) theta += 360f;
-                BuildCorner(result, states, entry.Key, centres[entry.Key], a, b, theta);
+                BuildCorner(result, states, entry.Key, centres[entry.Key], heights, a, b, theta);
             }
         }
 
@@ -321,7 +324,7 @@ public static class RoadDetailGeometry
 
     /// <summary>Angolo tra il ramo <paramref name="a"/> (lato sinistro) e il successivo in senso antiorario <paramref name="b"/> (lato destro).</summary>
     private static void BuildCorner(RoadDetailResult result, List<PathState> states, int nodeId, Vector3 centre,
-        Arm a, Arm b, float theta)
+        JunctionHeightField heights, Arm a, Arm b, float theta)
     {
         PathState stateA = states[a.pathIndex], stateB = states[b.pathIndex];
         Vector2 c = Flat(centre);
@@ -355,7 +358,7 @@ public static class RoadDetailGeometry
                 curb.Add(c + radial * w);
                 inner.Add(c + radial * (w + s));
             }
-            AddSidewalkBand(result, stateA.path.key, section, centre.y, curb, inner, c);
+            AddSidewalkBand(result, stateA.path.key, section, new CornerHeights(c, stateA, a, stateB, b), curb, inner, c);
             result.sidewalkCorners++;
             return;
         }
@@ -389,9 +392,9 @@ public static class RoadDetailGeometry
         // Copertura dell'incrocio: punti dei raccordi e angolo vivo dei cordoli.
         if (!result.junctionCoverage.TryGetValue(nodeId, out List<Vector3> coverage))
             result.junctionCoverage[nodeId] = coverage = new List<Vector3>();
-        if (Solve(nA, nB, a.halfWidth, b.halfWidth, out Vector2 sharp)) coverage.Add(World(c + sharp, centre.y));
-        coverage.Add(World(c + tangentA, centre.y));
-        coverage.Add(World(c + tangentB, centre.y));
+        if (Solve(nA, nB, a.halfWidth, b.halfWidth, out Vector2 sharp)) coverage.Add(World(c + sharp, heights.At(c + sharp)));
+        coverage.Add(World(c + tangentA, heights.At(c + tangentA)));
+        coverage.Add(World(c + tangentB, heights.At(c + tangentB)));
 
         // Marciapiedi: il ramo senza marciapiede termina sul cordolo dell'altro.
         if (!Solve(nA, nB, a.halfWidth + a.sidewalk, b.halfWidth + b.sidewalk, out Vector2 k)) return;
@@ -403,7 +406,7 @@ public static class RoadDetailGeometry
         {
             // Angolo stretto: i marciapiedi interni si toccherebbero lontano dal nodo. Partono dalla punta
             // dell'isola e ognuno è tagliato lungo il cordolo dell'altra strada, senza attraversarla.
-            BuildNarrowIsland(result, stateA, stateB, a, b, c, centre.y, nA, nB, r, q, tangentA, tangentB, tA, uB, tK, uK);
+            BuildNarrowIsland(result, stateA, stateB, a, b, c, heights, nA, nB, r, q, tangentA, tangentB, tA, uB, tK, uK);
             return;
         }
         // Bordo interno tondo: raccordo delle linee interne con centro q' e raggio ri (con marciapiedi
@@ -435,9 +438,9 @@ public static class RoadDetailGeometry
 
         if (roundInner)
         {
-            BuildRoundCorner(result, stateA, a, b, c, centre.y, nA, nB, r, q, tangentA, tangentB,
+            BuildRoundCorner(result, stateA, a, b, c, new CornerHeights(c, stateA, a, stateB, b), nA, nB, r, q, tangentA, tangentB,
                 innerRadius, innerQ, innerTanA, innerTanB, startA, startB);
-            AddCornerInfo(result, states, nodeId, centre, stateA, stateB, a, b, r, q, tangentA, tangentB, k);
+            AddCornerInfo(result, states, nodeId, centre, heights, stateA, stateB, a, b, r, q, tangentA, tangentB, k);
             return;
         }
 
@@ -464,9 +467,9 @@ public static class RoadDetailGeometry
 
         for (int i = 0; i < curbLine.Count; i++) curbLine[i] += c;
         for (int i = 0; i < innerLine.Count; i++) innerLine[i] += c;
-        AddSidewalkCorner(result, stateA.path.key, stateA.path.section, centre.y, curbLine, innerLine, c + k);
+        AddSidewalkCorner(result, stateA.path.key, stateA.path.section, new CornerHeights(c, stateA, a, stateB, b), curbLine, innerLine, c + k);
         result.sidewalkCorners++;
-        AddCornerInfo(result, states, nodeId, centre, stateA, stateB, a, b, r, q, tangentA, tangentB, k);
+        AddCornerInfo(result, states, nodeId, centre, heights, stateA, stateB, a, b, r, q, tangentA, tangentB, k);
     }
 
     /// <summary>
@@ -494,7 +497,7 @@ public static class RoadDetailGeometry
     /// Angolo con il bordo interno tondo: striscia tra l'arco del cordolo e l'arco interno, a coppie di punti
     /// sugli stessi angoli (le tangenti dei due archi hanno le stesse normali nA, nB).
     /// </summary>
-    private static void BuildRoundCorner(RoadDetailResult result, PathState stateA, Arm a, Arm b, Vector2 c, float y,
+    private static void BuildRoundCorner(RoadDetailResult result, PathState stateA, Arm a, Arm b, Vector2 c, CornerHeights y,
         Vector2 nA, Vector2 nB, float r, Vector2 q, Vector2 tangentA, Vector2 tangentB,
         float innerRadius, Vector2 innerQ, Vector2 innerTanA, Vector2 innerTanB, float startA, float startB)
     {
@@ -532,7 +535,7 @@ public static class RoadDetailGeometry
     }
 
     private static void AddCornerInfo(RoadDetailResult result, List<PathState> states, int nodeId, Vector3 centre,
-        PathState stateA, PathState stateB, Arm a, Arm b, float r, Vector2 q, Vector2 tangentA, Vector2 tangentB, Vector2 k)
+        JunctionHeightField heights, PathState stateA, PathState stateB, Arm a, Arm b, float r, Vector2 q, Vector2 tangentA, Vector2 tangentB, Vector2 k)
     {
         Vector2 c = Flat(centre);
         Vector2 apex = r > 0.01f
@@ -546,7 +549,7 @@ public static class RoadDetailGeometry
         {
             nodeId = nodeId,
             nodeDegree = stateA.nodeDegree[a.atStart ? 0 : 1],
-            curbPoint = World(c + apex, centre.y + Lift(major.section)),
+            curbPoint = World(c + apex, heights.At(c + apex) + Lift(major.section)),
             towardBlock = new Vector3(inward.x, 0f, inward.y),
             sidewalkWidth = Mathf.Min(a.sidewalk, b.sidewalk),
             key = major.key,
@@ -558,7 +561,7 @@ public static class RoadDetailGeometry
     /// Punta di un isolato stretto: ventaglio da k (incontro delle linee interne) all'arco interno tra le
     /// tangenti, più la parete dell'arco verso l'isolato. Coordinate relative al nodo <paramref name="c"/>.
     /// </summary>
-    private static void BuildIslandTip(RoadDetailResult result, PathState state, Vector2 c, float y, Vector2 k,
+    private static void BuildIslandTip(RoadDetailResult result, PathState state, Vector2 c, JunctionHeightField y, Vector2 k,
         Vector2 innerQ, Vector2 innerTanA, Vector2 innerTanB, float innerRadius)
     {
         Vector2 v0 = innerTanA - innerQ, v1 = innerTanB - innerQ;
@@ -570,16 +573,16 @@ public static class RoadDetailGeometry
 
         RoadDetailMesh top = Get(result, RoadDetailKind.Sidewalk, state.path.key);
         float lift = Lift(state.path.section);
-        Vector3 apex = World(c + k, y + lift);
+        Vector3 apex = World(c + k, y.At(c + k) + lift);
         for (int i = 0; i < steps; i++)
-            AddTriangle(top, apex, World(c + arc[i], y + lift), World(c + arc[i + 1], y + lift), Vector3.up, true);
+            AddTriangle(top, apex, World(c + arc[i], y.At(c + arc[i]) + lift), World(c + arc[i + 1], y.At(c + arc[i + 1]) + lift), Vector3.up, true);
         for (int i = 0; i < steps; i++)
-            AddWallQuad(result, state.path.key, c + arc[i], c + arc[i + 1], y, y, lift,
+            AddWallQuad(result, state.path.key, c + arc[i], c + arc[i + 1], y.At(c + arc[i]), y.At(c + arc[i + 1]), lift,
                 innerQ - (arc[i] + arc[i + 1]) * 0.5f);
     }
 
     private static void BuildNarrowIsland(RoadDetailResult result, PathState stateA, PathState stateB, Arm a, Arm b,
-        Vector2 c, float y, Vector2 nA, Vector2 nB, float r, Vector2 q, Vector2 tangentA, Vector2 tangentB,
+        Vector2 c, JunctionHeightField y, Vector2 nA, Vector2 nB, float r, Vector2 q, Vector2 tangentA, Vector2 tangentB,
         float tA, float uB, float tK, float uK)
     {
         float tipA = Mathf.Max(0f, tA), tipB = Mathf.Max(0f, uB);
@@ -639,10 +642,14 @@ public static class RoadDetailGeometry
         float lift = Lift(stateA.path.section);
         Vector2 middle = Mid(polygon);
         for (int i = 0; i < polygon.Count; i++)
-            AddTriangle(top, World(c + middle, y + lift), World(c + polygon[i], y + lift),
-                World(c + polygon[(i + 1) % polygon.Count], y + lift), Vector3.up, true);
+        {
+            Vector2 p0 = c + polygon[i], p1 = c + polygon[(i + 1) % polygon.Count];
+            AddTriangle(top, World(c + middle, y.At(c + middle) + lift), World(p0, y.At(p0) + lift),
+                World(p1, y.At(p1) + lift), Vector3.up, true);
+        }
         for (int i = 0; i < curbLine.Count - 1; i++)
-            AddWallQuad(result, stateA.path.key, c + curbLine[i], c + curbLine[i + 1], y, y, lift,
+            AddWallQuad(result, stateA.path.key, c + curbLine[i], c + curbLine[i + 1],
+                y.At(c + curbLine[i]), y.At(c + curbLine[i + 1]), lift,
                 Outward(curbLine[i], curbLine[i + 1], middle));
         result.sidewalkCorners++;
     }
@@ -820,32 +827,99 @@ public static class RoadDetailGeometry
         if (innerWall) AddWallQuad(result, key, Flat(ia), Flat(ib), ia.y - lift, ib.y - lift, lift, -towardRoad);
     }
 
-    private static void AddSidewalkCorner(RoadDetailResult result, object key, RoadCrossSection section, float y,
+    private static void AddSidewalkCorner(RoadDetailResult result, object key, RoadCrossSection section, CornerHeights y,
         List<Vector2> curbLine, List<Vector2> innerLine, Vector2 apex)
     {
         RoadDetailMesh top = Get(result, RoadDetailKind.Sidewalk, key);
         float lift = Lift(section);
+        // Quote: dal ramo A (inizio delle linee) al ramo B (fine), lungo il cordolo e lungo il bordo interno.
+        float[] curbT = Fractions(curbLine);
+        var curbH = new float[curbLine.Count];
+        for (int i = 0; i < curbLine.Count; i++) curbH[i] = y.At(curbLine[i], curbT[i]);
+        var innerH = new float[innerLine.Count];
+        float apexH = y.At(apex, 0.5f);
+        for (int i = 0; i < innerLine.Count; i++)
+        {
+            innerH[i] = y.At(innerLine[i], innerLine.Count > 1 ? (float)i / (innerLine.Count - 1) : 0.5f);
+            if ((innerLine[i] - apex).sqrMagnitude <= 1e-4f) apexH = innerH[i];
+        }
+
         // Ventaglio dal vertice interno dell'isolato: il contorno è stellato rispetto ad esso.
         var ring = new List<Vector2>();
-        if (innerLine.Count > 1 && (innerLine[0] - apex).sqrMagnitude > 1e-4f) ring.Add(innerLine[0]);
+        var ringH = new List<float>();
+        if (innerLine.Count > 1 && (innerLine[0] - apex).sqrMagnitude > 1e-4f) { ring.Add(innerLine[0]); ringH.Add(innerH[0]); }
         ring.AddRange(curbLine);
-        if (innerLine.Count > 1 && (innerLine[innerLine.Count - 1] - apex).sqrMagnitude > 1e-4f) ring.Add(innerLine[innerLine.Count - 1]);
-        Vector3 apexWorld = World(apex, y + lift);
+        ringH.AddRange(curbH);
+        int last = innerLine.Count - 1;
+        if (innerLine.Count > 1 && (innerLine[last] - apex).sqrMagnitude > 1e-4f) { ring.Add(innerLine[last]); ringH.Add(innerH[last]); }
+        Vector3 apexWorld = World(apex, apexH + lift);
         for (int i = 0; i < ring.Count - 1; i++)
-            AddTriangle(top, apexWorld, World(ring[i], y + lift), World(ring[i + 1], y + lift), Vector3.up, true);
+            AddTriangle(top, apexWorld, World(ring[i], ringH[i] + lift), World(ring[i + 1], ringH[i + 1] + lift), Vector3.up, true);
 
         for (int i = 0; i < curbLine.Count - 1; i++)
-            AddWallQuad(result, key, curbLine[i], curbLine[i + 1], y, y, lift, Outward(curbLine[i], curbLine[i + 1], apex));
+            AddWallQuad(result, key, curbLine[i], curbLine[i + 1], curbH[i], curbH[i + 1], lift,
+                Outward(curbLine[i], curbLine[i + 1], apex));
         for (int i = 0; i < innerLine.Count - 1; i++)
-            AddWallQuad(result, key, innerLine[i], innerLine[i + 1], y, y, lift, -Outward(innerLine[i], innerLine[i + 1], Mid(curbLine)));
+            AddWallQuad(result, key, innerLine[i], innerLine[i + 1], innerH[i], innerH[i + 1], lift,
+                -Outward(innerLine[i], innerLine[i + 1], Mid(curbLine)));
     }
 
-    private static void AddSidewalkBand(RoadDetailResult result, object key, RoadCrossSection section, float y,
+    private static void AddSidewalkBand(RoadDetailResult result, object key, RoadCrossSection section, CornerHeights y,
         List<Vector2> curb, List<Vector2> inner, Vector2 centre)
     {
+        // Coppie cordolo / bordo interno alla stessa quota, come nei marciapiedi dritti.
+        float[] t = Fractions(curb);
         var heights = new List<float>(curb.Count);
-        for (int i = 0; i < curb.Count; i++) heights.Add(y);
+        for (int i = 0; i < curb.Count; i++) heights.Add(y.At(curb[i], t[i]));
         AddStrip(result, key, section, curb, inner, heights);
+    }
+
+    /// <summary>Posizione di ogni punto lungo la polilinea, da 0 (primo) a 1 (ultimo).</summary>
+    private static float[] Fractions(List<Vector2> line)
+    {
+        var t = new float[line.Count];
+        float total = 0f;
+        for (int i = 1; i < line.Count; i++) total += Vector2.Distance(line[i - 1], line[i]);
+        float run = 0f;
+        for (int i = 0; i < line.Count; i++)
+        {
+            if (i > 0) run += Vector2.Distance(line[i - 1], line[i]);
+            t[i] = total > 1e-5f ? run / total : (line.Count > 1 ? (float)i / (line.Count - 1) : 0f);
+        }
+        return t;
+    }
+
+    /// <summary>
+    /// Quote di un angolo tra il ramo A e il ramo B: all'estremo verso A la quota della strada A alla stessa
+    /// distanza dal nodo (dove riparte il marciapiede dritto di A), all'estremo verso B quella di B, nel mezzo
+    /// si passa dall'una all'altra. Così l'angolo e i marciapiedi dritti si incontrano senza gradini anche
+    /// quando le strade salgono o scendono dal nodo con pendenze diverse.
+    /// </summary>
+    private sealed class CornerHeights
+    {
+        private readonly Vector2 centre;
+        private readonly PathState stateA, stateB;
+        private readonly Arm a, b;
+
+        public CornerHeights(Vector2 centre, PathState stateA, Arm a, PathState stateB, Arm b)
+        {
+            this.centre = centre;
+            this.stateA = stateA;
+            this.stateB = stateB;
+            this.a = a;
+            this.b = b;
+        }
+
+        /// <param name="t">0 = estremo del ramo A, 1 = estremo del ramo B.</param>
+        public float At(Vector2 world, float t)
+        {
+            Vector2 rel = world - centre;
+            float hA = JunctionHeightField.HeightAlong(stateA.path.points, a.atStart,
+                Mathf.Clamp(Vector2.Dot(rel, a.direction), 0f, a.length));
+            float hB = JunctionHeightField.HeightAlong(stateB.path.points, b.atStart,
+                Mathf.Clamp(Vector2.Dot(rel, b.direction), 0f, b.length));
+            return Mathf.Lerp(hA, hB, Mathf.SmoothStep(0f, 1f, t));
+        }
     }
 
     private static void AddWall(RoadDetailResult result, object key, RoadCrossSection section,

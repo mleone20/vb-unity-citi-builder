@@ -16,7 +16,7 @@ namespace BSCCityBuilder.Editor.Windows
 /// Finestra unica del City Builder. Città: scegli lo stile, disegna o genera le strade, costruisci.
 /// Stile: tipi di strada, zone, regole e dettagli. Avanzate: strumenti di dettaglio e manutenzione.
 /// </summary>
-public sealed class CityBuilderStudioWindow : EditorWindow
+public sealed partial class CityBuilderStudioWindow : EditorWindow
 {
     private enum Tab { City, Style, Advanced }
 
@@ -114,6 +114,7 @@ public sealed class CityBuilderStudioWindow : EditorWindow
 
     private void OnDisable()
     {
+        HookParksOverlay(false);
         EditorApplication.update -= Tick;
         EditorApplication.hierarchyChanged -= OnHierarchyChanged;
     }
@@ -213,6 +214,7 @@ public sealed class CityBuilderStudioWindow : EditorWindow
         DrawDraw(data);
         DrawGenerate(data);
         DrawBuild(data);
+        DrawParks(data);
     }
 
     private void DrawCityHeader(CityManager[] all)

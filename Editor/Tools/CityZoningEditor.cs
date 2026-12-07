@@ -248,6 +248,10 @@ public static class CityZoningEditor
     {
         BSCCityBuilder.Editor.Plugins.CityGenerationPipelineHost.GenerateLotsForBlock(
             manager, manager.GetCityConfig(), block.id);
+        // Con la città già costruita, i lotti nuovi senza edifici nuovi non mostrerebbero il cambio di seed.
+        int blockId = block.id;
+        string rebuilt = CityBuildRunner.RebuildAfterLotsChanged(manager, b => b.id == blockId);
+        if (rebuilt != null) Debug.Log("[City Builder] Isolato " + blockId + " ricostruito.\n" + rebuilt, manager);
     }
 
     public static void DrawZoningStats(CityData cityData)

@@ -94,7 +94,7 @@ public sealed class OpenSpaceTests
     {
         var style = new OpenSpaceStyle
         {
-            typeIds = { OpenSpaceStyle.BlockTypeId },
+            typeIds = new List<string> { OpenSpaceStyle.BlockTypeId },
             scatter = { new OpenSpaceScatter { prefabs = { null }, density = 10f, minSpacing = 3f, edgeClearance = 1f, obstacleClearance = 2f } }
         };
         var area = new OpenSpaceArea { typeId = "block", polygon = Rect(0f, 0f, 80f, 60f), seed = 9 };
@@ -167,7 +167,7 @@ public sealed class OpenSpaceTests
         Transform root = managerObject.transform.Find(OpenSpaceHost.OutputRootName);
 
         Assert.That(result.areas, Is.EqualTo(1));
-        Assert.That(result.meshes, Is.EqualTo(2), "una mesh per materiale e cella (prato, ghiaia: una cella sola)");
+        Assert.That(result.meshes, Is.EqualTo(2), "una mesh per area e materiale (prato, ghiaia)");
         Assert.That(result.items, Is.GreaterThan(30));
         Assert.That(root, Is.Not.Null);
         foreach (MeshFilter filter in root.GetComponentsInChildren<MeshFilter>())
@@ -176,6 +176,171 @@ public sealed class OpenSpaceTests
                 Assert.That(filter.sharedMesh.bounds.size.x, Is.EqualTo(100f).Within(0.01f));
         }
         Assert.That(OpenSpaceHost.Clear(manager), Is.True);
+    }
+
+    [Test]
+    public void Host_GroundMeshCoversOnlyItsOwnArea()
+    {
+        // Due blocchi vicini, nella stessa cella da 100 m: prima finivano in un'unica mesh "a celle".
+        var grass = new Material(Shader.Find("Hidden/InternalErrorShader")) { name = "Grass" };
+        disposables.Add(grass);
+        OpenSpaceSet set = Create<OpenSpaceSet>();
+        OpenSpaceStyle style = ParkStyle();
+        style.groundMaterial = grass;
+        style.pathMaterial = null;
+        style.pathMinArea = 1e6f;
+        set.styles.Add(style);
+
+        var managerObject = new GameObject("Open Space Areas Test");
+        disposables.Add(managerObject);
+        CityData data = Create<CityData>();
+        CityManager manager = managerObject.AddComponent<CityManager>();
+        manager.SetCityData(data);
+        manager.SetOpenSpaceSet(set);
+        for (int i = 0; i < 2; i++)
+        {
+            var block = new CityBlock(i + 1) { vertices = ToWorld(Rect(i * 45f, 0f, i * 45f + 40f, 30f)) };
+            block.generatedLayoutAreas.Add(new CityBlockLayoutArea { typeId = "park", vertices = ToWorld(Rect(i * 45f, 0f, i * 45f + 40f, 30f)) });
+            data.blocks.Add(block);
+        }
+
+        OpenSpaceHost.Result result = OpenSpaceHost.Build(manager);
+        Transform root = managerObject.transform.Find(OpenSpaceHost.OutputRootName);
+
+        Assert.That(result.meshes, Is.EqualTo(2), "una mesh per area");
+        var minX = new List<float>();
+        foreach (MeshFilter filter in root.GetComponentsInChildren<MeshFilter>())
+        {
+            Bounds bounds = filter.sharedMesh.bounds;
+            Assert.That(bounds.size.x, Is.EqualTo(40f).Within(0.01f), "la mesh copre solo la sua area");
+            minX.Add(bounds.min.x);
+        }
+        minX.Sort();
+        Assert.That(minX, Is.EqualTo(new List<float> { 0f, 45f }).Within(0.01f));
+        Assert.That(OpenSpaceHost.Clear(manager), Is.True);
+    }
+
+    [Test]
+    public void Layouts_AreChosenPerAreaByWeight()
+    {
+        OpenSpaceStyle park = ParkStyle();
+        park.layouts.Add(new OpenSpaceLayout { name = "Croce", pathLayout = OpenSpacePathLayout.Cross, weight = 1f });
+        park.layouts.Add(new OpenSpaceLayout { name = "Prato", pathLayout = OpenSpacePathLayout.None, centerpieceChance = 0f, weight = 1f });
+        park.layouts.Add(new OpenSpaceLayout { name = "Mai", weight = 0f });
+        var areas = new List<OpenSpaceArea>();
+        for (int i = 0; i < 40; i++)
+            areas.Add(new OpenSpaceArea { typeId = "park", polygon = Rect(i * 200f, 0f, i * 200f + 100f, 80f), seed = i * 7919 });
+
+        OpenSpacePlan plan = OpenSpacePlanner.Plan(areas, new[] { park }, 1);
+
+        int cross = 0, lawn = 0;
+        foreach (OpenSpaceAreaReport report in plan.reports)
+        {
+            Assert.That(report.layoutName, Is.Not.EqualTo("Mai"), "peso 0: mai scelto");
+            if (report.layoutName == "Croce") cross++;
+            if (report.layoutName == "Prato")
+            {
+                lawn++;
+                Assert.That(report.pathLayout, Is.Null, "prato libero: niente vialetti");
+                Assert.That(report.centerpiece, Is.False);
+            }
+        }
+        Assert.That(cross, Is.GreaterThan(5), "varietà: entrambi i layout compaiono");
+        Assert.That(lawn, Is.GreaterThan(5));
+        Assert.That(cross + lawn, Is.EqualTo(40));
+    }
+
+    [Test]
+    public void Module_IsPlacedWholeInsideTheParkAwayFromPaths()
+    {
+        OpenSpaceStyle park = ParkStyle();
+        var playground = new GameObject("Giochi");
+        disposables.Add(playground);
+        // Ingombro scritto nel modulo: 10 × 6 m attorno al pivot.
+        var module = new OpenSpaceModule { name = "Giochi", prefabs = { playground }, footprint = new Vector2(10f, 6f), minCount = 2, maxCount = 2, minArea = 0f, margin = 1f };
+        park.layouts.Add(new OpenSpaceLayout { name = "Con giochi", pathLayout = OpenSpacePathLayout.Cross, modules = { module } });
+        var area = new OpenSpaceArea { typeId = "park", polygon = Rect(0f, 0f, 100f, 80f), seed = 5 };
+
+        OpenSpacePlan plan = OpenSpacePlanner.Plan(new[] { area }, new[] { park }, 1);
+
+        List<OpenSpaceItem> modules = plan.items.FindAll(i => i.role == OpenSpaceItemRole.Module);
+        Assert.That(modules.Count, Is.EqualTo(2));
+        Assert.That(plan.reports[0].modules, Is.EqualTo(2));
+        foreach (OpenSpaceItem item in modules)
+        {
+            Assert.That(item.layoutIndex, Is.EqualTo(0));
+            foreach (Vector2 corner in Corners(item, new Vector2(10f, 6f)))
+            {
+                Assert.That(CityPolygon2D.ContainsPoint(area.polygon, corner), Is.True, "il modulo sta tutto nel parco");
+                Assert.That(Mathf.Abs(corner.x - 50f), Is.GreaterThanOrEqualTo(1.5f - 1e-3f), "non sul vialetto x = 50");
+                Assert.That(Mathf.Abs(corner.y - 40f), Is.GreaterThanOrEqualTo(1.5f - 1e-3f), "non sul vialetto z = 40");
+            }
+            foreach (OpenSpaceItem tree in plan.items.FindAll(i => i.role == OpenSpaceItemRole.Scatter))
+            {
+                var p = new Vector2(tree.position.x, tree.position.z);
+                var c = new Vector2(item.position.x, item.position.z);
+                Assert.That(Mathf.Abs(Rotate(p - c, -item.yaw).x) < 5f && Mathf.Abs(Rotate(p - c, -item.yaw).y) < 3f, Is.False,
+                    "nessun oggetto sparso dentro il modulo");
+            }
+        }
+    }
+
+    [Test]
+    public void WholePark_IsPlacedWhenItFitsAndFallsBackOtherwise()
+    {
+        OpenSpaceStyle park = ParkStyle();
+        var handmade = new GameObject("Parco a mano");
+        disposables.Add(handmade);
+        park.layouts.Add(new OpenSpaceLayout { name = "A mano", wholeParks = { handmade }, weight = 1000f });
+        park.layouts.Add(new OpenSpaceLayout { name = "Croce", pathLayout = OpenSpacePathLayout.Cross, weight = 0.001f });
+        var area = new OpenSpaceArea { typeId = "park", polygon = Rect(0f, 0f, 100f, 80f), seed = 11 };
+
+        // Ingombro 40 × 30 con il pivot spostato di (5, 0): il centro dell'ingombro va al centro dell'area.
+        OpenSpacePlan fits = OpenSpacePlanner.Plan(new[] { area }, new[] { park }, 1, _ => new Rect(-15f, -15f, 40f, 30f));
+        List<OpenSpaceItem> whole = fits.items.FindAll(i => i.role == OpenSpaceItemRole.WholePark);
+        Assert.That(whole.Count, Is.EqualTo(1));
+        Assert.That(fits.reports[0].wholePark, Is.EqualTo("Parco a mano"));
+        Assert.That(fits.surfaces.FindAll(s => s.kind == OpenSpaceSurfaceKind.Path).Count, Is.EqualTo(0), "niente vialetti procedurali");
+        Assert.That(fits.items.FindAll(i => i.role == OpenSpaceItemRole.Centerpiece).Count, Is.EqualTo(0));
+        Vector2 center = new Vector2(whole[0].position.x, whole[0].position.z) + Rotate(new Vector2(5f, 0f), whole[0].yaw);
+        Assert.That(Vector2.Distance(center, new Vector2(50f, 40f)), Is.LessThan(0.01f));
+
+        OpenSpacePlan tooBig = OpenSpacePlanner.Plan(new[] { area }, new[] { park }, 1, _ => new Rect(-100f, -100f, 200f, 200f));
+        Assert.That(tooBig.items.FindAll(i => i.role == OpenSpaceItemRole.WholePark).Count, Is.EqualTo(0));
+        Assert.That(tooBig.reports[0].layoutName, Is.EqualTo("Croce"), "ripiego su un layout senza parchi interi");
+        Assert.That(tooBig.reports[0].notes.Exists(n => n.Contains("non entra")), Is.True, "lo Studio dice perché");
+    }
+
+    [Test]
+    public void RingLayout_MakesALoopWithEntrances()
+    {
+        OpenSpaceStyle park = ParkStyle();
+        park.layouts.Add(new OpenSpaceLayout { name = "Anello", pathLayout = OpenSpacePathLayout.Ring, centerpieceChance = 0f });
+        var area = new OpenSpaceArea { typeId = "park", polygon = Rect(0f, 0f, 100f, 80f), seed = 2 };
+
+        OpenSpacePlan plan = OpenSpacePlanner.Plan(new[] { area }, new[] { park }, 1);
+
+        Assert.That(plan.reports[0].pathLayout, Is.EqualTo("ad anello"));
+        List<OpenSpaceSurface> paths = plan.surfaces.FindAll(s => s.kind == OpenSpaceSurfaceKind.Path);
+        Assert.That(paths.Count, Is.GreaterThanOrEqualTo(4 + 4 + 2), "4 lati, 4 giunti, 2 ingressi");
+        foreach (OpenSpaceItem tree in plan.items.FindAll(i => i.role == OpenSpaceItemRole.Scatter && i.scatterIndex == 1))
+            Assert.That(CityPolygon2D.ContainsPoint(area.polygon, new Vector2(tree.position.x, tree.position.z)), Is.True);
+    }
+
+    private static Vector2 Rotate(Vector2 v, float yawDegrees)
+    {
+        Vector3 r = Quaternion.Euler(0f, yawDegrees, 0f) * new Vector3(v.x, 0f, v.y);
+        return new Vector2(r.x, r.z);
+    }
+
+    private static List<Vector2> Corners(OpenSpaceItem item, Vector2 size)
+    {
+        var center = new Vector2(item.position.x, item.position.z);
+        var corners = new List<Vector2>();
+        for (int sx = -1; sx <= 1; sx += 2)
+        for (int sz = -1; sz <= 1; sz += 2)
+            corners.Add(center + Rotate(new Vector2(sx * size.x * 0.5f, sz * size.y * 0.5f), item.yaw));
+        return corners;
     }
 
     // ── Helper ───────────────────────────────────────────────────────────────
@@ -191,7 +356,7 @@ public sealed class OpenSpaceTests
     {
         return new OpenSpaceStyle
         {
-            typeIds = { "park" }, pathLayout = OpenSpacePathLayout.Cross, pathWidth = 3f, pathMinArea = 1000f,
+            typeIds = new List<string> { "park" }, pathLayout = OpenSpacePathLayout.Cross, pathWidth = 3f, pathMinArea = 1000f,
             centerpieces = { null }, plazaRadius = 6f, centerpieceMinArea = 2000f,
             borderPrefabs = { null }, borderSpacing = 2f, borderInset = 0.5f, borderGateMargin = 1f,
             scatter =

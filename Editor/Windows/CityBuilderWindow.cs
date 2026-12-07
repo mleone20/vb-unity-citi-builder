@@ -1669,7 +1669,10 @@ public class CityBuilderWindow : EditorWindow
         }
         int lotCount = RunLotGeneration();
         Debug.Log("[CityBuilderWindow] Generati " + lotCount + " lotti!");
-        EditorUtility.DisplayDialog("Successo", "Generati " + lotCount + " lotti!", "OK");
+        // Città già costruita: senza edifici nuovi i lotti nuovi (e il seed cambiato) non si vedrebbero.
+        string rebuilt = CityBuildRunner.RebuildAfterLotsChanged(cityManager, null);
+        EditorUtility.DisplayDialog("Successo", "Generati " + lotCount + " lotti!" +
+            (rebuilt != null ? "\n\nEdifici e parchi ricostruiti:\n" + rebuilt : string.Empty), "OK");
     }
 
     private int RunLotGeneration()

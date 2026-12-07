@@ -510,6 +510,9 @@ public class CityBlock
     [Tooltip("Variante del layout dei lotti. 0 = variante base; cambiarla rigenera il blocco con un altro seed.")]
     public int seedOffset;
 
+    [Tooltip("Variante di parchi, cortili e suolo dell'isolato: cambia layout e disposizione senza toccare i lotti.")]
+    public int openSpaceVariant;
+
     [Tooltip("Un blocco bloccato conserva lotti e zoning: la rigenerazione di zoning e lotti lo salta.")]
     public bool layoutLocked;
 

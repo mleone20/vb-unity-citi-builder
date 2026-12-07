@@ -58,6 +58,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
         public RoadPathBuildData dominant;
         public EffectiveRoadSettings dominantSettings;
         public List<Vector2> outline;
+        /// <summary>Quote attorno al nodo, prese dalle strade che arrivano (null: piano alla quota del nodo).</summary>
+        public JunctionHeightField heights;
         /// <summary>
         /// Solo per le svolte a due strade: i due bordi dell'asfalto da un ramo all'altro (relativi al nodo).
         /// L'angolo diventa un pezzo di strada con le UV di GeNa, non una toppa d'incrocio.
@@ -509,8 +511,10 @@ public sealed class GeNaRoadMeshGenerationEngine :
         GeNaRoadMeshSettings settings)
     {
         var result = new RoadMeshBuildResult();
-        // Agli incroci tra tipi diversi le strade si fermano al bordo della superficie d'incrocio.
-        List<MixedJunctionPlan> mixedPlans = PlanMixedJunctions(request, validPaths, settings);
+        // A tutti gli incroci (anche tra strade dello stesso tipo) e alle svolte nette le strade si fermano al
+        // bordo della superficie d'incrocio: gli incroci di GeNa hanno un raccordo loro, diverso da quello dei
+        // marciapiedi, e la loro linea di bordo finirebbe sotto gli angoli del marciapiede.
+        List<MixedJunctionPlan> mixedPlans = PlanMixedJunctions(request, validPaths, settings, onlyMixedProfiles: false);
         List<RoadPathBuildData> groupPaths = TrimPathsAtMixedJunctions(validPaths, mixedPlans, result);
         var groups = new List<RoadProfileGroup>();
         for (int i = 0; i < groupPaths.Count; i++)
@@ -611,7 +615,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
             {
                 result.messages.Add(
                     mixedJunctionCount +
-                    " incroci tra tipi di strada diversi costruiti con angoli raccordati al cordolo.");
+                    " incroci e svolte costruiti con angoli raccordati al cordolo.");
             }
             if (request.sourceManager != null)
             {
@@ -923,14 +927,15 @@ public sealed class GeNaRoadMeshGenerationEngine :
                     continue;
                 }
 
-                EffectiveRoadSettings effective = ResolveRoadSettings(
-                    settings, FindProfileMapping(settings, path.profile), new[] { path });
                 RoadProfile profile = path.profile;
                 inputs.Add(new MixedJunctionArmInput
                 {
                     direction = new Vector2(direction.x, direction.z).normalized,
                     curbHalfWidth = Mathf.Max(0.25f, path.width * 0.5f),
-                    overlap = effective.sidewalkOverlap,
+                    // Asfalto fino al cordolo, non sotto il marciapiede: il materiale delle strade GeNa da lontano
+                    // viene spinto verso la camera (_TerrainLODOffset) e la parte sotto il marciapiede si vedrebbe
+                    // attraverso. La giunzione la copre la parete del cordolo, che scende sotto l'asfalto.
+                    overlap = 0f,
                     curbRadius = profile != null ? Mathf.Max(0f, profile.curbRadius) : 0f,
                     sidewalkWidth = profile != null ? Mathf.Max(0f, profile.sidewalkWidth) : 0f,
                     length = PolylineLength(path.points)
@@ -957,7 +962,8 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 dominant = dominant,
                 dominantSettings = ResolveRoadSettings(
                     settings, FindProfileMapping(settings, dominant.profile), new[] { dominant }),
-                outline = outline.outline
+                outline = outline.outline,
+                heights = HeightsAround(junction, armPaths)
             };
             for (int i = 0; i < armPaths.Count; i++)
             {
@@ -969,6 +975,22 @@ public sealed class GeNaRoadMeshGenerationEngine :
 
         PlanSharpBends(request, paths, settings, plans);
         return plans;
+    }
+
+    /// <summary>
+    /// Quote attorno al nodo dalle strade (non tagliate) che ci arrivano: la superficie d'incrocio segue la
+    /// pendenza di ogni ramo come gli angoli dei marciapiedi (stessa regola in RoadDetailGeometry).
+    /// </summary>
+    private static JunctionHeightField HeightsAround(RoadJunctionBuildData junction, IEnumerable<RoadPathBuildData> arms)
+    {
+        var heights = new JunctionHeightField(junction.position);
+        foreach (RoadPathBuildData path in arms)
+        {
+            if (path == null || path.points == null) continue;
+            if (path.startNodeId == junction.nodeId) heights.AddArm(path.points, true);
+            else if (path.endNodeId == junction.nodeId) heights.AddArm(path.points, false);
+        }
+        return heights;
     }
 
     /// <summary>Sotto questo angolo tra i due rami un nodo a due rami è una svolta, non un rettilineo.</summary>
@@ -1029,14 +1051,15 @@ public sealed class GeNaRoadMeshGenerationEngine :
             foreach (RoadPathBuildData path in entry.Value)
             {
                 if (!TryGetJunctionDirection(path, nodeId, out Vector3 direction)) break;
-                EffectiveRoadSettings effective = ResolveRoadSettings(
-                    settings, FindProfileMapping(settings, path.profile), new[] { path });
                 RoadProfile profile = path.profile;
                 inputs.Add(new MixedJunctionArmInput
                 {
                     direction = new Vector2(direction.x, direction.z).normalized,
                     curbHalfWidth = Mathf.Max(0.25f, path.width * 0.5f),
-                    overlap = effective.sidewalkOverlap,
+                    // Asfalto fino al cordolo, non sotto il marciapiede: il materiale delle strade GeNa da lontano
+                    // viene spinto verso la camera (_TerrainLODOffset) e la parte sotto il marciapiede si vedrebbe
+                    // attraverso. La giunzione la copre la parete del cordolo, che scende sotto l'asfalto.
+                    overlap = 0f,
                     curbRadius = profile != null ? Mathf.Max(0f, profile.curbRadius) : 0f,
                     sidewalkWidth = profile != null ? Mathf.Max(0f, profile.sidewalkWidth) : 0f,
                     length = PolylineLength(path.points)
@@ -1068,6 +1091,7 @@ public sealed class GeNaRoadMeshGenerationEngine :
                     settings, FindProfileMapping(settings, dominant.profile), new[] { dominant }),
                 outline = outline.outline
             };
+            plan.heights = HeightsAround(plan.junction, entry.Value);
             BendSides(outline, out plan.bendSideA, out plan.bendSideB);
             for (int i = 0; i < entry.Value.Count; i++)
             {
@@ -1355,7 +1379,9 @@ public sealed class GeNaRoadMeshGenerationEngine :
                 foreach (Vector2 p in piece)
                 {
                     Vector2 local = across * p.x + along * p.y;
-                    vertices.Add(junction.position + new Vector3(local.x, surfaceOffset, local.y));
+                    Vector3 vertex = junction.position + new Vector3(local.x, surfaceOffset, local.y);
+                    if (plan.heights != null) vertex.y = plan.heights.At(vertex) + surfaceOffset;
+                    vertices.Add(vertex);
                     // Fasce alterne a specchio: la texture continua senza salti tra una fascia e l'altra.
                     float offset = (p.x - slab * band) / metersPerU;
                     float u = (slab & 1) == 0 ? bandMinU + offset : bandMaxU - offset;
@@ -1459,6 +1485,11 @@ public sealed class GeNaRoadMeshGenerationEngine :
             if (i > 0) v += Vector2.Distance((a[i] + b[i]) * 0.5f, (a[i - 1] + b[i - 1]) * 0.5f) / metersPerV;
             vertices[i * 2] = junction.position + new Vector3(a[i].x, surfaceOffset, a[i].y);
             vertices[i * 2 + 1] = junction.position + new Vector3(b[i].x, surfaceOffset, b[i].y);
+            if (plan.heights != null)
+            {
+                vertices[i * 2].y = plan.heights.At(vertices[i * 2]) + surfaceOffset;
+                vertices[i * 2 + 1].y = plan.heights.At(vertices[i * 2 + 1]) + surfaceOffset;
+            }
             uvs[i * 2] = new Vector2(GeNaRoadEdgeU, v);
             uvs[i * 2 + 1] = new Vector2(1f - GeNaRoadEdgeU, v);
         }

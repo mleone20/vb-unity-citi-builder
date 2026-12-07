@@ -253,7 +253,7 @@ public sealed class CityBlockPlaneTests
     {
         return new OpenSpaceStyle
         {
-            typeIds = { "park" }, pathLayout = OpenSpacePathLayout.Cross, pathWidth = 3f, pathMinArea = 1000f,
+            typeIds = new List<string> { "park" }, pathLayout = OpenSpacePathLayout.Cross, pathWidth = 3f, pathMinArea = 1000f,
             centerpieces = { null }, plazaRadius = 6f, centerpieceMinArea = 2000f,
             borderPrefabs = { null }, borderSpacing = 2f, borderInset = 0.5f, borderGateMargin = 1f,
             scatter =

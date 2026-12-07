@@ -201,6 +201,46 @@ public static class CityBuildRunner
         return report;
     }
 
+    /// <summary>
+    /// Dopo un cambio di lotti (variante o seed di un isolato, seed di una zona): se la città era già
+    /// costruita, ricostruisce gli edifici degli isolati toccati e gli spazi aperti, così il nuovo seed
+    /// si vede subito. Una città cotta in scene di cella si ricostruisce per intero.
+    /// </summary>
+    /// <returns>Riepilogo da mostrare, o null se non c'era niente da ricostruire.</returns>
+    public static string RebuildAfterLotsChanged(CityManager manager, Func<CityBlock, bool> blockFilter)
+    {
+        if (manager == null || manager.GetCityData() == null) return null;
+        bool baked = CityStreamingBaker.IsBaked(manager);
+        bool buildings = CityBuildingSpawner.HasSpawnedBuildings();
+        bool openSpace = manager.GetOpenSpaceSet() != null && manager.transform.Find(OpenSpaceHost.OutputRootName) != null;
+        if (!baked && !buildings && !openSpace) return null;
+
+        if (baked || blockFilter == null)
+        {
+            CityBuildStage stages = CityBuildStage.Buildings | CityBuildStage.OpenSpace;
+            if (baked) stages |= CityBuildStage.Streaming;
+            return Run(manager, stages).ToMultilineString();
+        }
+
+        var lines = new List<string>();
+        using (CityGeneratedUndo.Suspend())
+        {
+            if (buildings)
+            {
+                CityBuildingSpawner.SpawnReport spawn = CityBuildingSpawner.SpawnBuildings(
+                    manager, CityBuildingSpawner.ExistingBuildingsHandling.ClearExisting, blockFilter);
+                lines.Add($"Edifici ricostruiti: {spawn.spawnedBuildings}");
+            }
+            if (openSpace)
+            {
+                OpenSpaceHost.Result open = OpenSpaceHost.Build(manager);
+                lines.Add($"Parchi e spazi aperti: {open.areas} aree, {open.items} oggetti");
+            }
+        }
+        SceneView.RepaintAll();
+        return string.Join("\n", lines);
+    }
+
     /// <summary>Ricuoce lo streaming se è attivo (anche se la fase non era spuntata, quando la città era già cotta).</summary>
     private static void RunStreaming(CityManager manager, bool wasBaked, Report report)
     {

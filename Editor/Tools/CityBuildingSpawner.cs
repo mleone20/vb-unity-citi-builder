@@ -165,6 +165,17 @@ public static class CityBuildingSpawner
 
     public static SpawnReport SpawnBuildings(CityManager manager, ExistingBuildingsHandling handling)
     {
+        return SpawnBuildings(manager, handling, null);
+    }
+
+    /// <summary>
+    /// Costruisce gli edifici dei soli isolati scelti da <paramref name="blockFilter"/> (tutti se null).
+    /// Con <see cref="ExistingBuildingsHandling.ClearExisting"/> e un filtro, toglie solo gli edifici di
+    /// quegli isolati: gli altri restano come sono.
+    /// </summary>
+    public static SpawnReport SpawnBuildings(CityManager manager, ExistingBuildingsHandling handling,
+        System.Func<CityBlock, bool> blockFilter)
+    {
         SpawnReport report = new SpawnReport();
         if (manager == null)
         {
@@ -182,8 +193,20 @@ public static class CityBuildingSpawner
         Transform root = GetOrCreateRoot();
         if (handling == ExistingBuildingsHandling.ClearExisting)
         {
-            report.clearedObjects = ClearRoot(root);
-            root = GetOrCreateRoot();
+            if (blockFilter == null)
+            {
+                report.clearedObjects = ClearRoot(root);
+                root = GetOrCreateRoot();
+            }
+            else
+            {
+                foreach (CityBlock block in cityData.blocks)
+                {
+                    if (block == null || !blockFilter(block)) continue;
+                    Transform blockParent = root.Find("Block_" + block.id);
+                    if (blockParent != null) report.clearedObjects += ClearRoot(blockParent);
+                }
+            }
         }
         var occupiedBuildingFootprints =
             new Dictionary<Vector2Int, List<Vector2[]>>();
@@ -192,7 +215,7 @@ public static class CityBuildingSpawner
         for (int i = 0; i < cityData.blocks.Count; i++)
         {
             CityBlock block = cityData.blocks[i];
-            if (block == null)
+            if (block == null || (blockFilter != null && !blockFilter(block)))
             {
                 continue;
             }
@@ -1221,6 +1244,13 @@ public static class CityBuildingSpawner
         }
 
         return count;
+    }
+
+    /// <summary>True se nella scena ci sono già edifici costruiti dal City Builder.</summary>
+    public static bool HasSpawnedBuildings()
+    {
+        GameObject rootObject = GameObject.Find(SpawnRootName);
+        return rootObject != null && rootObject.transform.childCount > 0;
     }
 
     private static Transform GetOrCreateRoot()

@@ -11,7 +11,11 @@ public enum OpenSpacePathLayout
     Cross,
     /// <summary>Due vialetti in diagonale.</summary>
     Diagonal,
-    CrossAndDiagonal
+    CrossAndDiagonal,
+    /// <summary>Un anello che gira attorno al prato centrale, con due ingressi dai lati lunghi.</summary>
+    Ring,
+    /// <summary>Un solo viale lungo il lato più lungo dell'area.</summary>
+    Single
 }
 
 public enum OpenSpaceScatterPlacement
@@ -53,6 +57,73 @@ public sealed class OpenSpaceScatter
     public Vector2 scaleRange = new Vector2(1f, 1f);
     [Tooltip("Rotazione casuale attorno a Y (gradi, 0 = orientamento fisso).")]
     [Range(0f, 180f)] public float randomYaw = 180f;
+}
+
+/// <summary>
+/// Un tuo prefab "a isola" dentro il parco (area giochi, giardino, chiosco, area cani...). Viene messo
+/// dove entra per intero, lontano da vialetti, bordi, edifici e dagli altri moduli.
+/// </summary>
+[Serializable]
+public sealed class OpenSpaceModule
+{
+    public string name = "Modulo";
+    public bool enabled = true;
+    public List<GameObject> prefabs = new List<GameObject>();
+    [Tooltip("Dove guarda il davanti del prefab. Il modulo viene girato verso il vialetto più vicino.")]
+    public PrefabForward forward = PrefabForward.PlusZ;
+    [Tooltip("Ingombro in pianta (m) lungo X e Z del prefab. 0 = calcolato dalle mesh del prefab.")]
+    public Vector2 footprint = Vector2.zero;
+    [Min(0)] public int minCount = 1;
+    [Min(0)] public int maxCount = 1;
+    [Tooltip("Probabilità che il modulo compaia in un parco con questo layout.")]
+    [Range(0f, 1f)] public float probability = 1f;
+    [Tooltip("Area minima del parco (m²) per metterlo.")]
+    [Min(0f)] public float minArea = 1500f;
+    [Tooltip("Spazio libero attorno al modulo (m).")]
+    [Min(0f)] public float margin = 1.5f;
+}
+
+/// <summary>
+/// Una variante di parco: disegno dei vialetti, cosa c'è al centro, moduli e parchi fatti a mano.
+/// Ogni area sceglie un layout in base al suo seed e al peso.
+/// </summary>
+[Serializable]
+public sealed class OpenSpaceLayout
+{
+    public string name = "Classico";
+    public bool enabled = true;
+    [Tooltip("Quanto spesso viene scelto rispetto agli altri layout dello stile.")]
+    [Min(0f)] public float weight = 1f;
+    [Tooltip("Area minima (m²) per usare questo layout.")]
+    [Min(0f)] public float minArea = 0f;
+
+    [Header("Vialetti e centro")]
+    public OpenSpacePathLayout pathLayout = OpenSpacePathLayout.Cross;
+    [Tooltip("Probabilità di mettere l'oggetto centrale con la piazza (0 = prato libero).")]
+    [Range(0f, 1f)] public float centerpieceChance = 1f;
+    [Tooltip("Oggetti al centro di questo layout. Vuoto = quelli dello stile.")]
+    public List<GameObject> centerpieces = new List<GameObject>();
+    [Tooltip("Siepi o recinzioni lungo il bordo (prefab dello stile).")]
+    public bool border = true;
+    [Tooltip("Moltiplica la densità degli oggetti sparsi dello stile (0 = nessuno).")]
+    [Min(0f)] public float scatterDensity = 1f;
+
+    [Header("Asset tuoi")]
+    public List<OpenSpaceModule> modules = new List<OpenSpaceModule>();
+    [Tooltip("Parchi interi fatti a mano. Se uno entra nell'area viene messo al centro (girato per entrare) " +
+             "al posto di vialetti, centro e moduli; altrimenti l'area usa un altro layout.")]
+    public List<GameObject> wholeParks = new List<GameObject>();
+    [Tooltip("Attorno al parco fatto a mano aggiunge anche gli oggetti sparsi dello stile.")]
+    public bool wholeParkScatter = false;
+
+    public bool HasWholeParks
+    {
+        get
+        {
+            foreach (GameObject prefab in wholeParks) if (prefab != null) return true;
+            return false;
+        }
+    }
 }
 
 /// <summary>
@@ -100,6 +171,19 @@ public sealed class OpenSpaceStyle
 
     [Header("Oggetti")]
     public List<OpenSpaceScatter> scatter = new List<OpenSpaceScatter>();
+
+    [Header("Varianti")]
+    [Tooltip("Layout tra cui scegliere per ogni area. Vuoto = un solo layout con vialetti e centro qui sopra.")]
+    public List<OpenSpaceLayout> layouts = new List<OpenSpaceLayout>();
+
+    /// <summary>Il layout implicito di uno stile senza varianti: vialetti, centro e bordo dello stile.</summary>
+    public OpenSpaceLayout DefaultLayout()
+    {
+        return new OpenSpaceLayout
+        {
+            name = "Unico", pathLayout = pathLayout, centerpieceChance = 1f, border = true, scatterDensity = 1f
+        };
+    }
 
     public bool Matches(string typeId)
     {

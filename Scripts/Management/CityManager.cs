@@ -516,6 +516,7 @@ public class CityManager : MonoBehaviour
         target.layoutProfileOverride = source.layoutProfileOverride;
         target.lotGapOverride = source.lotGapOverride;
         target.seedOffset = source.seedOffset;
+        target.openSpaceVariant = source.openSpaceVariant;
         target.layoutLocked = source.layoutLocked;
         if (!source.layoutLocked) return;
 

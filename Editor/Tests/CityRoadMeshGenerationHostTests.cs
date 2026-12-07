@@ -150,7 +150,7 @@ public sealed class CityRoadMeshGenerationHostTests
             Assert.That(build, Is.Not.Null);
 
             var report = new RoadMeshBuildResult();
-            var plans = (System.Collections.IList)plan.Invoke(null, new object[] { request, paths, new GeNaRoadMeshSettings() });
+            var plans = (System.Collections.IList)plan.Invoke(null, new object[] { request, paths, new GeNaRoadMeshSettings(), true });
             Assert.That(plans.Count, Is.EqualTo(1), "Un incrocio tra due tipi di strada.");
 
             var trimmed = (List<RoadPathBuildData>)trim.Invoke(null, new object[] { paths, plans, report });

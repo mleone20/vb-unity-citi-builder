@@ -64,7 +64,8 @@ public static class OpenSpaceHost
         {
             if (block == null) continue;
             Vector2Int key = block.GetStableKey();
-            int blockSeed = key.x * 73856093 ^ key.y * 19349663;
+            // Variante dei lotti e variante degli spazi aperti cambiano parco, cortili e oggetti dell'isolato.
+            int blockSeed = key.x * 73856093 ^ key.y * 19349663 ^ block.seedOffset * 83492791 ^ block.openSpaceVariant * 45989;
             lotsByBlock.TryGetValue(block.id, out List<List<Vector2>> lots);
             bool filled = BlockGroundBuilder.Fills(blockGround, block);
             // Tutto l'isolato segue lo stesso piano inclinato di lotti, edifici e terreno spianato.
@@ -86,6 +87,8 @@ public static class OpenSpaceHost
                         y = plane.y,
                         plane = plane,
                         seed = blockSeed * 31 + i,
+                        label = "Blocco " + block.id + " " + layoutArea.typeId + " " + i,
+                        blockId = block.id,
                         obstacles = lots != null ? new List<List<Vector2>>(lots) : new List<List<Vector2>>()
                     });
                 }
@@ -104,6 +107,8 @@ public static class OpenSpaceHost
                     y = plane.y,
                     plane = plane,
                     seed = blockSeed,
+                    label = "Blocco " + block.id + " " + OpenSpaceStyle.BlockTypeId,
+                    blockId = block.id,
                     obstacles = obstacles,
                     skipGround = filled
                 });
@@ -112,8 +117,68 @@ public static class OpenSpaceHost
         return areas;
     }
 
+    /// <summary>Resoconto per area dell'ultima costruzione (o anteprima) di ogni città, per lo Studio.</summary>
+    private static readonly Dictionary<CityManager, List<OpenSpaceAreaReport>> LastReports =
+        new Dictionary<CityManager, List<OpenSpaceAreaReport>>();
+
+    /// <summary>
+    /// Cosa farebbe la costruzione in ogni area (stile, layout, moduli, motivi di ciò che manca), senza creare
+    /// oggetti. Usa l'ultimo calcolo se c'è, salvo <paramref name="refresh"/>.
+    /// </summary>
+    public static List<OpenSpaceAreaReport> Reports(CityManager manager, bool refresh)
+    {
+        if (manager == null) return new List<OpenSpaceAreaReport>();
+        if (!refresh && LastReports.TryGetValue(manager, out List<OpenSpaceAreaReport> cached)) return cached;
+        OpenSpaceSet set = manager.GetOpenSpaceSet();
+        CityData data = manager.GetCityData();
+        var reports = new List<OpenSpaceAreaReport>();
+        if (set != null && data != null)
+        {
+            List<OpenSpaceArea> areas = CollectAreas(data, set, BlockGroundBuilder.SettingsFor(manager));
+            reports = OpenSpacePlanner.Plan(areas, set.styles, set.seed, PrefabFootprint).reports;
+        }
+        LastReports[manager] = reports;
+        return reports;
+    }
+
+    private static readonly Dictionary<GameObject, Rect> FootprintCache = new Dictionary<GameObject, Rect>();
+
+    /// <summary>
+    /// Ingombro in pianta di un prefab dalle sue mesh: X e Z attorno al pivot, con la rotazione e la scala
+    /// del prefab (come viene piazzato). Rettangolo vuoto se il prefab non ha mesh.
+    /// </summary>
+    public static Rect PrefabFootprint(GameObject prefab)
+    {
+        if (prefab == null) return default;
+        if (FootprintCache.TryGetValue(prefab, out Rect cached)) return cached;
+        Transform root = prefab.transform;
+        Matrix4x4 placed = Matrix4x4.TRS(Vector3.zero, root.rotation, root.localScale) * root.worldToLocalMatrix;
+        bool any = false;
+        Vector2 min = Vector2.zero, max = Vector2.zero;
+        foreach (MeshFilter filter in prefab.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Mesh mesh = filter.sharedMesh;
+            if (mesh == null) continue;
+            Matrix4x4 toPlaced = placed * filter.transform.localToWorldMatrix;
+            Bounds b = mesh.bounds;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                Vector3 p = toPlaced.MultiplyPoint3x4(corner);
+                var q = new Vector2(p.x, p.z);
+                if (!any) { min = max = q; any = true; }
+                else { min = Vector2.Min(min, q); max = Vector2.Max(max, q); }
+            }
+        }
+        Rect rect = any ? Rect.MinMaxRect(min.x, min.y, max.x, max.y) : default;
+        FootprintCache[prefab] = rect;
+        return rect;
+    }
+
     public static Result Build(CityManager manager)
     {
+        // I prefab possono essere cambiati dall'ultima volta: ingombri ricalcolati a ogni costruzione.
+        FootprintCache.Clear();
         var result = new Result();
         OpenSpaceSet set = manager != null ? manager.GetOpenSpaceSet() : null;
         CityData data = manager != null ? manager.GetCityData() : null;
@@ -129,7 +194,8 @@ public static class OpenSpaceHost
         }
 
         List<OpenSpaceArea> areas = CollectAreas(data, set, BlockGroundBuilder.SettingsFor(manager));
-        OpenSpacePlan plan = OpenSpacePlanner.Plan(areas, set.styles, set.seed);
+        OpenSpacePlan plan = OpenSpacePlanner.Plan(areas, set.styles, set.seed, PrefabFootprint);
+        LastReports[manager] = plan.reports;
         result.areas = plan.areasFilled;
         result.areasWithoutStyle = plan.areasWithoutStyle;
         if (areas.Count == 0)
@@ -140,45 +206,84 @@ public static class OpenSpaceHost
         root.transform.SetParent(manager.transform, false);
         CityGeneratedUndo.RegisterCreated(root, "Generate Open Space");
 
-        BuildSurfaces(plan, set, root.transform, result);
+        BuildSurfaces(plan, set, areas, root.transform, result);
         BuildItems(plan, set, root.transform, result);
         return result;
     }
 
-    private static void BuildSurfaces(OpenSpacePlan plan, OpenSpaceSet set, Transform root, Result result)
+    /// <summary>
+    /// Una mesh per area e materiale: ogni oggetto copre solo la sua area (cortile, parco, suolo del blocco),
+    /// non pezzi di aree diverse raccolti in una cella.
+    /// </summary>
+    private static void BuildSurfaces(OpenSpacePlan plan, OpenSpaceSet set, List<OpenSpaceArea> areas,
+        Transform root, Result result)
     {
-        var groups = new Dictionary<Material, List<OpenSpaceSurface>>();
+        var groups = new Dictionary<(int area, Material material), List<OpenSpaceSurface>>();
+        var order = new List<(int area, Material material)>();
         var uvScales = new Dictionary<Material, float>();
         foreach (OpenSpaceSurface surface in plan.surfaces)
         {
             OpenSpaceStyle style = set.styles[surface.styleIndex];
             Material material = surface.kind == OpenSpaceSurfaceKind.Path ? style.pathMaterial : style.groundMaterial;
             if (material == null) continue;
-            if (!groups.TryGetValue(material, out List<OpenSpaceSurface> list))
+            var key = (surface.areaIndex, material);
+            if (!groups.TryGetValue(key, out List<OpenSpaceSurface> list))
             {
-                groups[material] = list = new List<OpenSpaceSurface>();
-                uvScales[material] = Mathf.Max(0.1f, style.uvScale);
+                groups[key] = list = new List<OpenSpaceSurface>();
+                order.Add(key);
             }
+            if (!uvScales.ContainsKey(material)) uvScales[material] = Mathf.Max(0.1f, style.uvScale);
             list.Add(surface);
         }
         if (groups.Count == 0) return;
 
         var surfaces = new GameObject("Suolo");
         surfaces.transform.SetParent(root, false);
-        // A celle, come strade e suolo degli isolati: culling, e ogni pezzo sta in una cella di streaming.
-        foreach (KeyValuePair<Material, List<OpenSpaceSurface>> group in groups)
+        foreach ((int area, Material material) key in order)
         {
-            float uvScale = uvScales[group.Key];
-            var builder = new CellMeshBuilder();
+            float uvScale = uvScales[key.material];
+            var vertices = new List<Vector3>();
             var uvs = new List<Vector2>();
-            foreach (OpenSpaceSurface surface in group.Value)
+            var triangles = new List<int>();
+            foreach (OpenSpaceSurface surface in groups[key])
             {
-                uvs.Clear();
-                foreach (Vector3 v in surface.vertices) uvs.Add(new Vector2(v.x, v.z) / uvScale);
-                builder.Add(surface.vertices, uvs, surface.triangles);
+                int first = vertices.Count;
+                foreach (Vector3 v in surface.vertices)
+                {
+                    vertices.Add(v);
+                    uvs.Add(new Vector2(v.x, v.z) / uvScale);
+                }
+                foreach (int index in surface.triangles) triangles.Add(first + index);
             }
-            result.meshes += builder.Emit("OpenSpace_" + group.Key.name, group.Key, surfaces.transform, true,
-                "Generate Open Space", true);
+            if (triangles.Count < 3) continue;
+
+            OpenSpaceArea area = key.area >= 0 && key.area < areas.Count ? areas[key.area] : null;
+            string label = area != null && !string.IsNullOrWhiteSpace(area.label) ? area.label : "Area " + key.area;
+            string name = "OpenSpace_" + key.material.name + " - " + label;
+            var mesh = new Mesh
+            {
+                name = name,
+                indexFormat = vertices.Count > 65000 ? IndexFormat.UInt32 : IndexFormat.UInt16
+            };
+            mesh.SetVertices(vertices);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(triangles, 0);
+            var normals = new Vector3[vertices.Count];
+            for (int i = 0; i < normals.Length; i++) normals[i] = Vector3.up;
+            mesh.normals = normals;
+            mesh.RecalculateTangents();
+            mesh.RecalculateBounds();
+
+            var go = new GameObject(name);
+            // Vertici in coordinate mondo: l'oggetto resta nell'origine del mondo (come le celle di prima).
+            go.transform.SetParent(surfaces.transform, true);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterial = key.material;
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            // Superfici sottili: possono essere nascoste dagli edifici, non nascondono nulla.
+            GameObjectUtility.SetStaticEditorFlags(go, StaticEditorFlags.OccludeeStatic);
+            CityGeneratedUndo.RegisterCreated(go, "Generate Open Space");
+            result.meshes++;
         }
     }
 
@@ -188,12 +293,24 @@ public static class OpenSpaceHost
         foreach (OpenSpaceItem item in plan.items)
         {
             OpenSpaceStyle style = set.styles[item.styleIndex];
+            OpenSpaceLayout layout = item.layoutIndex >= 0 && item.layoutIndex < style.layouts.Count ? style.layouts[item.layoutIndex] : null;
             List<GameObject> list;
             string groupName;
             switch (item.role)
             {
                 case OpenSpaceItemRole.Centerpiece:
-                    list = style.centerpieces; groupName = "Centro"; break;
+                    list = layout != null && layout.centerpieces.Count > 0 ? layout.centerpieces : style.centerpieces;
+                    groupName = "Centro"; break;
+                case OpenSpaceItemRole.Module:
+                {
+                    OpenSpaceModule module = layout != null && item.moduleIndex < layout.modules.Count ? layout.modules[item.moduleIndex] : null;
+                    list = module != null ? module.prefabs : new List<GameObject>();
+                    groupName = "Moduli";
+                    break;
+                }
+                case OpenSpaceItemRole.WholePark:
+                    list = layout != null ? layout.wholeParks : new List<GameObject>();
+                    groupName = "Parchi fatti a mano"; break;
                 case OpenSpaceItemRole.Border:
                     list = style.borderPrefabs; groupName = "Bordo"; break;
                 default:

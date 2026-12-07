@@ -768,10 +768,11 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
                 string section = named ? openStyle.name : null;
                 foreach (OpenSpaceScatter scatter in openStyle.scatter)
                     if (scatter != null) list.Add(ScatterSlot(style.openSpace, openStyle, scatter, section));
-                if (openStyle.pathLayout != OpenSpacePathLayout.None || openStyle.centerpieces.Count > 0)
-                    list.Add(ListSlot(style.openSpace, openStyle.centerpieces, "Al centro", "Fontane o statue al centro, con una piazza attorno (solo aree grandi).", section, openStyle.enabled));
+                if (openStyle.pathLayout != OpenSpacePathLayout.None || openStyle.centerpieces.Count > 0 || openStyle.layouts.Count > 0)
+                    list.Add(CenterSlot(style.openSpace, openStyle, section));
                 if (openStyle.borderPrefabs.Count > 0 || openStyle.Matches("park"))
                     list.Add(ListSlot(style.openSpace, openStyle.borderPrefabs, "Bordo", "Siepi e recinzioni lungo il perimetro: larghezza lungo X, +Z verso l'esterno.", section, openStyle.enabled));
+                AddParkLayoutSlots(list, style.openSpace, openStyle, section);
             }
         }
 

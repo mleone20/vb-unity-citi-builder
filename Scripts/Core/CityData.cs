@@ -190,6 +190,7 @@ public class CityData : ScriptableObject
                 lotGapOverride = block.lotGapOverride,
                 layoutProfileOverride = block.layoutProfileOverride,
                 seedOffset = block.seedOffset,
+                openSpaceVariant = block.openSpaceVariant,
                 layoutLocked = block.layoutLocked,
                 buildableVertices = block.buildableVertices != null
                     ? new List<Vector3>(block.buildableVertices)

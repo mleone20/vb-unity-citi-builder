@@ -13,6 +13,25 @@ namespace BSCCityBuilder.Editor.Inspectors
 [CustomEditor(typeof(ZoneType))]
 public class ZoneTypeEditor : UnityEditor.Editor
 {
+    /// <summary>Rigenera lotti ed edifici degli isolati (non bloccati) di questa zona nelle città della scena.</summary>
+    private static void ZoneSeedChanged(ZoneType zone)
+    {
+        foreach (CityManager manager in CityManagerSceneUtility.FindAll())
+        {
+            CityData data = manager != null ? manager.GetCityData() : null;
+            if (data == null) continue;
+            var blockIds = new System.Collections.Generic.List<int>();
+            foreach (CityBlock block in data.blocks)
+                if (block != null && block.zoning == zone && !block.layoutLocked) blockIds.Add(block.id);
+            if (blockIds.Count == 0) continue;
+            foreach (int id in blockIds)
+                BSCCityBuilder.Editor.Plugins.CityGenerationPipelineHost.GenerateLotsForBlock(manager, manager.GetCityConfig(), id);
+            string rebuilt = CityBuildRunner.RebuildAfterLotsChanged(manager, b => blockIds.Contains(b.id));
+            Debug.Log($"[City Builder] Seed di '{zone.GetDisplayName()}' cambiato: {blockIds.Count} isolati rigenerati in {manager.name}." +
+                      (rebuilt != null ? "\n" + rebuilt : string.Empty), manager);
+        }
+    }
+
     public override void OnInspectorGUI()
     {
         serializedObject.Update();
@@ -41,7 +60,15 @@ public class ZoneTypeEditor : UnityEditor.Editor
         EditorGUILayout.PropertyField(deterministicPrefabSelection, new GUIContent("Deterministic Selection"));
         if (deterministicPrefabSelection.boolValue)
         {
-            EditorGUILayout.PropertyField(prefabSelectionSeed, new GUIContent("Selection Seed"));
+            int previousSeed = prefabSelectionSeed.intValue;
+            prefabSelectionSeed.intValue = EditorGUILayout.DelayedIntField(new GUIContent("Selection Seed",
+                "Cambiandolo, i lotti delle città nella scena con questa zona si rigenerano e, se la città è già costruita, anche i loro edifici."),
+                previousSeed);
+            if (prefabSelectionSeed.intValue != previousSeed)
+            {
+                serializedObject.ApplyModifiedProperties();
+                ZoneSeedChanged((ZoneType)target);
+            }
         }
 
         EditorGUILayout.Space();

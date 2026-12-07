@@ -18,7 +18,6 @@ MonoBehaviour:
     enabled: 1
     typeIds:
     - park
-    - park
     minArea: 0
     groundMaterial: {fileID: 2100000, guid: b66ffe45ca1f2fc4e9be7635186708f9, type: 2}
     groundHeight: 0.06
@@ -41,6 +40,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 5673035348793477105, guid: 19c84ccf401a94b47b38eb6dad13b7a6, type: 3}
+      forward: 0
       placement: 1
       density: 5
       spacing: 16
@@ -56,6 +56,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 2558669527925309326, guid: a4f99a30be3a5294f927c57e2871bd04, type: 3}
+      forward: 0
       placement: 1
       density: 5
       spacing: 28
@@ -71,6 +72,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 4041832475590083140, guid: 2b075cf7773c69949aeb8abc14955f2a, type: 3}
+      forward: 0
       placement: 1
       density: 5
       spacing: 40
@@ -86,6 +88,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 2698585323785421580, guid: 4e68164dfb99a0f4f8c85c286a8fb213, type: 3}
+      forward: 0
       placement: 0
       density: 7
       spacing: 15
@@ -101,6 +104,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 5415626635367212879, guid: e6b1568cf42e8a14db371d848ea9239d, type: 3}
+      forward: 0
       placement: 0
       density: 8
       spacing: 15
@@ -112,10 +116,10 @@ MonoBehaviour:
       probability: 1
       scaleRange: {x: 0.7, y: 1.3}
       randomYaw: 180
+    layouts: []
   - name: Cortile
     enabled: 1
     typeIds:
-    - park
     - courtyard
     minArea: 0
     groundMaterial: {fileID: 2100000, guid: b66ffe45ca1f2fc4e9be7635186708f9, type: 2}
@@ -137,6 +141,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 5673035348793477105, guid: 19c84ccf401a94b47b38eb6dad13b7a6, type: 3}
+      forward: 0
       placement: 1
       density: 5
       spacing: 12
@@ -152,6 +157,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 2698585323785421580, guid: 4e68164dfb99a0f4f8c85c286a8fb213, type: 3}
+      forward: 0
       placement: 0
       density: 4
       spacing: 15
@@ -167,6 +173,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 5415626635367212879, guid: e6b1568cf42e8a14db371d848ea9239d, type: 3}
+      forward: 0
       placement: 0
       density: 5
       spacing: 15
@@ -178,10 +185,10 @@ MonoBehaviour:
       probability: 1
       scaleRange: {x: 1, y: 1}
       randomYaw: 180
+    layouts: []
   - name: Lotto libero
     enabled: 1
     typeIds:
-    - park
     - vacant
     minArea: 0
     groundMaterial: {fileID: 2100000, guid: 9292f9092533e4544b09cc09bf10c0df, type: 2}
@@ -203,6 +210,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 5415626635367212879, guid: e6b1568cf42e8a14db371d848ea9239d, type: 3}
+      forward: 0
       placement: 0
       density: 3
       spacing: 15
@@ -218,6 +226,7 @@ MonoBehaviour:
       enabled: 1
       prefabs:
       - {fileID: 2698585323785421580, guid: 4e68164dfb99a0f4f8c85c286a8fb213, type: 3}
+      forward: 0
       placement: 0
       density: 1
       spacing: 15
@@ -229,10 +238,10 @@ MonoBehaviour:
       probability: 0.7
       scaleRange: {x: 0.7, y: 1.2}
       randomYaw: 180
+    layouts: []
   - name: Suolo isolato
     enabled: 1
     typeIds:
-    - park
     - block
     minArea: 0
     groundMaterial: {fileID: 2100000, guid: 9d9ba084df2de0f4687f0e32685adc51, type: 2}
@@ -250,3 +259,4 @@ MonoBehaviour:
     borderInset: 0.6
     borderGateMargin: 1
     scatter: []
+    layouts: []

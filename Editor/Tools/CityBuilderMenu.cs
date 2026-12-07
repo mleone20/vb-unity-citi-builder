@@ -959,7 +959,7 @@ public static class CityBuilderMenu
         set = ScriptableObject.CreateInstance<OpenSpaceSet>();
         set.styles.Add(new OpenSpaceStyle
         {
-            name = "Parco", typeIds = { "park" }, groundMaterial = grass, groundHeight = 0.06f, uvScale = 6f,
+            name = "Parco", typeIds = new List<string> { "park" }, groundMaterial = grass, groundHeight = 0.06f, uvScale = 6f,
             pathLayout = OpenSpacePathLayout.CrossAndDiagonal, pathMaterial = gravel, pathWidth = 3.5f, pathMinArea = 1500f,
             centerpieces = { fountain }, plazaRadius = 9f, centerpieceMinArea = 3500f,
             borderPrefabs = { hedgeSegment }, borderSpacing = 2.4f, borderInset = 0.8f, borderGateMargin = 1f,
@@ -979,7 +979,7 @@ public static class CityBuilderMenu
         });
         set.styles.Add(new OpenSpaceStyle
         {
-            name = "Cortile", typeIds = { "courtyard" }, groundMaterial = grass, groundHeight = 0.06f, uvScale = 6f,
+            name = "Cortile", typeIds = new List<string> { "courtyard" }, groundMaterial = grass, groundHeight = 0.06f, uvScale = 6f,
             pathLayout = OpenSpacePathLayout.Cross, pathMaterial = paving, pathWidth = 2f, pathMinArea = 600f,
             scatter =
             {
@@ -992,7 +992,7 @@ public static class CityBuilderMenu
         });
         set.styles.Add(new OpenSpaceStyle
         {
-            name = "Lotto libero", typeIds = { "vacant" }, groundMaterial = dryGrass, groundHeight = 0.05f, uvScale = 6f,
+            name = "Lotto libero", typeIds = new List<string> { "vacant" }, groundMaterial = dryGrass, groundHeight = 0.05f, uvScale = 6f,
             scatter =
             {
                 new OpenSpaceScatter { name = "Cespugli", prefabs = { bush }, density = 3f, minSpacing = 3f, edgeClearance = 1f,
@@ -1003,9 +1003,11 @@ public static class CityBuilderMenu
         });
         set.styles.Add(new OpenSpaceStyle
         {
-            name = "Suolo isolato", typeIds = { OpenSpaceStyle.BlockTypeId }, groundMaterial = paving, groundHeight = 0.03f,
+            name = "Suolo isolato", typeIds = new List<string> { OpenSpaceStyle.BlockTypeId }, groundMaterial = paving, groundHeight = 0.03f,
             uvScale = 4f
         });
+        // Parchi vari fin da subito: classico, prato libero, anello, viale.
+        BSCCityBuilder.Editor.Windows.CityStylePaletteWindow.AddStarterLayouts(set.styles[0]);
         AssetDatabase.CreateAsset(set, setPath);
         AssetDatabase.SaveAssets();
         return set;

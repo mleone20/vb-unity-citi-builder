@@ -236,6 +236,54 @@ public sealed class RoadDetailGeometryTests
         AssertSpacing(avenueX, 160f, 12f);
     }
 
+    [Test]
+    public void JunctionOnAHill_CornersFollowTheArmsWithoutSteps()
+    {
+        // Nodo in cima a un dosso: le quattro strade scendono di 1 m in 70 m. Prima gli angoli erano piani alla
+        // quota del nodo e il marciapiede dritto, che segue la strada, ripartiva 20 cm più in basso.
+        RoadDetailResult result = RoadDetailGeometry.Build(new List<RoadDetailPath>
+        {
+            Path(0, 1, Avenue(), new Vector3(0, 1, 0), new Vector3(0, 0, 70)),
+            Path(0, 2, Avenue(), new Vector3(0, 1, 0), new Vector3(0, 0, -70)),
+            Path(0, 3, Street(), new Vector3(0, 1, 0), new Vector3(70, 0, 0)),
+            Path(4, 0, Street(), new Vector3(-70, 0, 0), new Vector3(0, 1, 0)),
+        });
+        Assert.That(result.sidewalkCorners, Is.EqualTo(4));
+
+        // Stesso punto in pianta (giunzione angolo / marciapiede dritto): stessa quota.
+        var seams = new Dictionary<Vector2Int, Vector2>();
+        float lift = Avenue().curbHeight;
+        foreach (RoadDetailMesh mesh in result.meshes)
+        {
+            if (mesh.kind != RoadDetailKind.Sidewalk) continue;
+            foreach (Vector3 v in mesh.vertices)
+            {
+                var key = new Vector2Int(Mathf.RoundToInt(v.x * 100f), Mathf.RoundToInt(v.z * 100f));
+                seams[key] = seams.TryGetValue(key, out Vector2 range)
+                    ? new Vector2(Mathf.Min(range.x, v.y), Mathf.Max(range.y, v.y))
+                    : new Vector2(v.y, v.y);
+                Assert.That(v.y, Is.LessThan(1f + lift - 0.05f), "il marciapiede non resta alla quota del nodo");
+            }
+        }
+        foreach (KeyValuePair<Vector2Int, Vector2> seam in seams)
+            Assert.That(seam.Value.y - seam.Value.x, Is.LessThan(0.01f), "gradino in " + seam.Key);
+    }
+
+    [Test]
+    public void JunctionHeightField_FollowsEachArmAndKeepsTheNodeHeight()
+    {
+        var field = new JunctionHeightField(new Vector3(0f, 1f, 0f));
+        field.AddArm(new[] { new Vector3(0, 1, 0), new Vector3(0, 0, 50) }, true);
+        field.AddArm(new[] { new Vector3(50, 3, 0), new Vector3(0, 1, 0) }, false);
+
+        Assert.That(field.At(Vector2.zero), Is.EqualTo(1f).Within(1e-4f));
+        Assert.That(field.At(new Vector2(0f, 10f)), Is.EqualTo(0.8f).Within(1e-3f), "lungo il primo ramo");
+        Assert.That(field.At(new Vector2(10f, 0f)), Is.EqualTo(1.4f).Within(1e-3f), "lungo il secondo ramo");
+        Assert.That(field.At(new Vector2(2f, 10f)), Is.EqualTo(0.8f).Within(0.01f), "vicino al primo ramo conta quello");
+        float between = field.At(new Vector2(10f, 10f));
+        Assert.That(between, Is.InRange(0.8f, 1.4f));
+    }
+
     // ── Helper ───────────────────────────────────────────────────────────────
 
     private T Create<T>() where T : ScriptableObject
