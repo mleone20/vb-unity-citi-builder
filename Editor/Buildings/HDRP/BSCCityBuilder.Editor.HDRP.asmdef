@@ -1,0 +1,28 @@
+{
+    "name": "BSCCityBuilder.Editor.HDRP",
+    "rootNamespace": "",
+    "references": [
+        "BSCCityBuilder.Editor",
+        "Unity.RenderPipelines.HighDefinition.Runtime",
+        "Unity.RenderPipelines.Core.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "BSC_HDRP"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.render-pipelines.high-definition",
+            "expression": "",
+            "define": "BSC_HDRP"
+        }
+    ],
+    "noEngineReferences": false
+}

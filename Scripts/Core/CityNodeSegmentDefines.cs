@@ -658,6 +658,12 @@ public class CityLot
 
     public bool IsModular => modularKit != null && modularFrontModules > 0 && modularDepthModules > 0;
 
+    // Edificio procedurale (CityBuildingRules): impronta = vertices, piani = buildingFloors.
+    public CityBuildingSource buildingSource = CityBuildingSource.Auto;
+    public int buildingFloors;
+
+    public bool IsProcedural => buildingSource == CityBuildingSource.Procedural && !IsModular;
+
     public CityLot(int id, int blockID)
     {
         this.id = id;

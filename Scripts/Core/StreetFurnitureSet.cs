@@ -95,6 +95,9 @@ public sealed class StreetFurnitureRule
     [Tooltip("Quota dei tratti di strada (per lato) su cui la regola è attiva: 1 = tutti, 0,4 = circa 4 su 10. " +
              "La scelta vale per tutto il tratto: una strada ha i suoi alberi oppure non ne ha.")]
     [Range(0f, 1f)] public float streetShare = 1f;
+    [Tooltip("Solo agli incroci di questi tipi (angoli e rami d'incrocio). Vuoto = tutti. Sui rami, con un filtro, " +
+             "l'oggetto va solo sui rami che si fermano: lo stop sulla strada secondaria, il semaforo su tutti.")]
+    public JunctionControlMask atJunctions = JunctionControlMask.None;
 
     [Header("Passo (lungo il marciapiede)")]
     [Min(1f)] public float spacing = 25f;
@@ -137,6 +140,9 @@ public sealed class StreetFurnitureRule
 public class StreetFurnitureSet : ScriptableObject
 {
     public int seed = 1;
+    [Tooltip("Tipo di ogni incrocio (semaforo, stop, precedenza...) per coppia di strade: decide quali regole " +
+             "con il filtro 'Agli incroci' valgono in un nodo e dove si formano le code del traffico.")]
+    public JunctionControlTable junctions = new JunctionControlTable();
     [Tooltip("Le regole agli incroci vengono piazzate prima di quelle lungo i marciapiedi; " +
              "a parità di tipo conta l'ordine della lista.")]
     public List<StreetFurnitureRule> rules = new List<StreetFurnitureRule>();

@@ -79,7 +79,13 @@ public static class TrafficPlanner
         return lanes;
     }
 
-    public static TrafficPlan Plan(RoadDetailResult details, IList<TrafficRule> rules, int seed)
+    public static TrafficPlan Plan(RoadDetailResult details, IList<TrafficRule> rules, int seed) => Plan(details, rules, seed, null);
+
+    /// <summary>
+    /// Come sopra; con <paramref name="junctions"/> le code si formano solo sui rami che si fermano (semaforo, stop,
+    /// precedenza sulla secondaria; alla precedenza la coda è più rara). Senza, a ogni incrocio con tre o più rami.
+    /// </summary>
+    public static TrafficPlan Plan(RoadDetailResult details, IList<TrafficRule> rules, int seed, JunctionControlMap junctions)
     {
         var plan = new TrafficPlan();
         if (details == null || rules == null) return plan;
@@ -105,7 +111,7 @@ public static class TrafficPlanner
                     if (lane.parking != (rule.placement == TrafficPlacement.ParkingLanes)) continue;
                     int laneSeed = Hash(seed, r, span.segmentId, l);
                     if (lane.parking) PlaceParked(plan, span, lane, rule, r, laneSeed, taken);
-                    else PlaceDriving(plan, span, lane, rule, r, laneSeed, taken);
+                    else PlaceDriving(plan, span, lane, rule, r, laneSeed, taken, QueueChance(span, lane, junctions));
                 }
             }
         }
@@ -113,15 +119,14 @@ public static class TrafficPlanner
     }
 
     private static void PlaceDriving(TrafficPlan plan, RoadLaneSpan span, TrafficLane lane, TrafficRule rule,
-        int ruleIndex, int seed, List<Vector2> taken)
+        int ruleIndex, int seed, List<Vector2> taken, float queueChance)
     {
         float halfLength = rule.vehicleLength * 0.5f;
         float min = span.from + halfLength, max = span.to - halfLength;
         if (max < min) return;
 
         // Coda alla linea di stop del nodo verso cui si viaggia.
-        int arrivingDegree = lane.direction > 0 ? span.endDegree : span.startDegree;
-        if (arrivingDegree >= 3 && Random01(seed, 1) < rule.queueProbability)
+        if (queueChance > 0f && Random01(seed, 1) < rule.queueProbability * queueChance)
         {
             int queue = 1 + Mathf.Min(rule.maxQueue - 1, (int)(Random01(seed, 2) * rule.maxQueue));
             for (int k = 0; k < queue; k++)
@@ -145,6 +150,18 @@ public static class TrafficPlanner
             Add(plan, span, lane, rule, ruleIndex, seed, 2000 + n, s, taken, halfLength, false, false);
             placed++;
         }
+    }
+
+    /// <summary>Quanto è probabile una coda alla fine della corsia (1 = come la regola, 0 = mai).</summary>
+    private static float QueueChance(RoadLaneSpan span, TrafficLane lane, JunctionControlMap junctions)
+    {
+        int node = lane.direction > 0 ? span.endNodeId : span.startNodeId;
+        int degree = lane.direction > 0 ? span.endDegree : span.startDegree;
+        if (degree < 3) return 0f;
+        if (junctions == null) return 1f;
+        if (!junctions.TryGetControl(node, out JunctionControl control)) return 1f;
+        if (!junctions.ArmStops(node, span.segmentId)) return 0f;
+        return control == JunctionControl.Yield ? 0.35f : control == JunctionControl.Signal ? 1f : 0.6f;
     }
 
     private static void PlaceParked(TrafficPlan plan, RoadLaneSpan span, TrafficLane lane, TrafficRule rule,

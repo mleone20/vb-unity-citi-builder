@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Text;
 using UnityEditor;
 using UnityEngine;
+using BSCCityBuilder.Components;
 using BSCCityBuilder.Core;
 using BSCCityBuilder.Generation;
 using BSCCityBuilder.Management;
@@ -21,6 +22,7 @@ public static class TrafficHost
     {
         public int moving;
         public int parked;
+        public int blocked;
         public int missingPrefab;
         public readonly List<string> messages = new List<string>();
 
@@ -52,7 +54,9 @@ public static class TrafficHost
         }
 
         RoadDetailResult details = DefaultRoadMeshGenerationEngine.ComputeDetailGeometry(request);
-        TrafficPlan plan = TrafficPlanner.Plan(details, set.rules, set.seed);
+        // Le code seguono i tipi d'incrocio dell'arredo (semafori, stop...), se la tabella è impostata.
+        JunctionControlMap junctions = StreetFurnitureHost.Junctions(manager.GetStreetFurnitureSet(), details);
+        TrafficPlan plan = TrafficPlanner.Plan(details, set.rules, set.seed, junctions);
         if (plan.parkingLanes == 0 && HasRule(set, TrafficPlacement.ParkingLanes))
             result.messages.Add("Nessuna corsia di sosta: imposta parkingLaneWidth nei RoadProfile per le auto parcheggiate.");
 
@@ -61,9 +65,16 @@ public static class TrafficHost
         root.transform.SetParent(manager.transform, false);
         CityGeneratedUndo.RegisterCreated(root, "Generate Traffic");
 
+        // niente veicoli nei cantieri e nelle aree chiuse dell'arredo già generato
+        var blockers = StreetFurnitureHost.ParkingBlockers(manager);
         var groups = new Dictionary<int, Transform>();
         foreach (TrafficInstance vehicle in plan.vehicles)
         {
+            if (blockers.Count > 0 && ParkingBlocker.AnyContains(blockers, vehicle.position))
+            {
+                result.blocked++;
+                continue;
+            }
             TrafficRule rule = set.rules[vehicle.ruleIndex];
             GameObject prefab = vehicle.prefabIndex >= 0 ? rule.prefabs[vehicle.prefabIndex] : null;
             if (prefab == null)

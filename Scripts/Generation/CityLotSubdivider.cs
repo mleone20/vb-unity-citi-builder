@@ -213,7 +213,7 @@ public static class CityLotSubdivider
 
     // ── Scelta del prefab nella particella ───────────────────────────────────
 
-    private static CityLot TryBuildLot(
+    internal static CityLot TryBuildLot(
         BlockLayoutOperationContext context, CityLotParcel parcel, List<CityLotCandidate> candidates,
         CityLotSubdivisionSettings settings, int parcelIndex, float y, float buildingHeight,
         CityHeightEvaluator heights)
@@ -312,7 +312,7 @@ public static class CityLotSubdivider
     /// Lotto per un edificio modulare: il rettangolo più grande, in moduli interi, che entra nella
     /// particella (prima il fronte, poi la profondità), entro i limiti del kit.
     /// </summary>
-    private static CityLot TryBuildModularLot(
+    internal static CityLot TryBuildModularLot(
         BlockLayoutOperationContext context, CityLotParcel parcel, ModularBuildingKit kit,
         int parcelIndex, float y, float buildingHeight)
     {
@@ -414,7 +414,7 @@ public static class CityLotSubdivider
         return false;
     }
 
-    private static bool RectangleFits(
+    internal static bool RectangleFits(
         List<Vector2> polygon, Vector2 a, Vector2 direction, Vector2 inward,
         float start, float width, float depth)
     {

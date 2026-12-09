@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Text;
 using UnityEditor;
 using UnityEngine;
+using BSCCityBuilder.Components;
 using BSCCityBuilder.Core;
 using BSCCityBuilder.Generation;
 using BSCCityBuilder.Management;
@@ -57,8 +58,10 @@ public static class StreetFurnitureHost
         {
             result.messages.Add("Nessun marciapiede: imposta sidewalkWidth nei RoadProfile (sezione stradale).");
         }
+        JunctionControlMap junctions = Junctions(set, details);
         StreetFurniturePlan plan = StreetFurniturePlanner.Plan(details, set.rules, set.seed,
-            ZoneLookup(manager.GetCityData()));
+            ZoneLookup(manager.GetCityData()), junctions);
+        if (junctions != null) result.messages.Add(DescribeJunctions(junctions));
         result.rejectedByClearance = plan.rejectedByClearance;
 
         Clear(manager);
@@ -104,7 +107,57 @@ public static class StreetFurnitureHost
             if (rule != null && rule.enabled && i < plan.placedPerRule.Length && plan.placedPerRule[i] == 0)
                 result.messages.Add("La regola '" + rule.name + "' non ha piazzato nulla (filtri, marciapiedi o spazio).");
         }
+
+        int removed = RemoveBlockedVehicles(manager, ParkingBlockers(manager));
+        if (removed > 0) result.messages.Add(removed + " veicoli tolti dai cantieri e dalle aree chiuse.");
         return result;
+    }
+
+    /// <summary>Volumi senza veicoli dell'arredo generato (cantieri in carreggiata...).</summary>
+    public static List<ParkingBlocker> ParkingBlockers(CityManager manager)
+    {
+        var list = new List<ParkingBlocker>();
+        Transform root = manager != null ? manager.transform.Find(OutputRootName) : null;
+        if (root != null) root.GetComponentsInChildren(true, list);
+        return list;
+    }
+
+    /// <summary>Distrugge i veicoli del traffico generato che cadono nei volumi.</summary>
+    public static int RemoveBlockedVehicles(CityManager manager, List<ParkingBlocker> blockers)
+    {
+        if (blockers.Count == 0 || manager == null) return 0;
+        Transform traffic = manager.transform.Find(TrafficHost.OutputRootName);
+        if (traffic == null) return 0;
+        var doomed = new List<GameObject>();
+        foreach (Transform group in traffic)
+            foreach (Transform vehicle in group)
+                if (ParkingBlocker.AnyContains(blockers, vehicle.position)) doomed.Add(vehicle.gameObject);
+        foreach (GameObject go in doomed) CityGeneratedUndo.Destroy(go);
+        return doomed.Count;
+    }
+
+    /// <summary>Tipo di ogni incrocio secondo la tabella dell'arredo; null se la tabella è vuota (tutto come prima).</summary>
+    public static JunctionControlMap Junctions(StreetFurnitureSet set, RoadDetailResult details)
+    {
+        if (set == null || set.junctions == null || set.junctions.IsEmpty) return null;
+        return JunctionControlPlanner.Plan(details, set.junctions, set.seed);
+    }
+
+    private static readonly string[] ControlNames = { "liberi", "con precedenza", "con stop", "con stop su tutti i rami", "con semaforo" };
+
+    public static string DescribeJunctions(JunctionControlMap junctions)
+    {
+        var text = new StringBuilder("Incroci:");
+        bool any = false;
+        for (int c = ControlNames.Length - 1; c >= 0; c--)
+        {
+            int count = junctions.Count((JunctionControl)c);
+            if (count == 0) continue;
+            text.Append(any ? ", " : " ").Append(count).Append(' ').Append(ControlNames[c]);
+            any = true;
+        }
+        if (!any) text.Append(" nessuno");
+        return text.ToString();
     }
 
     /// <summary>Zona dell'isolato che contiene un punto (in pianta), null fuori dagli isolati.</summary>

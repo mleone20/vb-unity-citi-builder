@@ -766,14 +766,17 @@ public static class RoadDetailGeometry
     }
 
     private static void AddStrip(RoadDetailResult result, object key, RoadCrossSection section,
-        List<Vector2> curb, List<Vector2> inner, List<float> heights, List<SidewalkClip> clips = null)
+        List<Vector2> curb, List<Vector2> inner, List<float> heights, List<SidewalkClip> clips = null,
+        List<float> innerHeights = null)
     {
         RoadDetailMesh top = Get(result, RoadDetailKind.Sidewalk, key);
         float lift = Lift(section);
+        // Senza quote proprie il bordo interno sta alla quota del cordolo (marciapiedi dritti).
+        List<float> ih = innerHeights ?? heights;
         for (int i = 0; i < curb.Count - 1; i++)
         {
             Vector3 c0 = World(curb[i], heights[i] + lift), c1 = World(curb[i + 1], heights[i + 1] + lift);
-            Vector3 i0 = World(inner[i], heights[i] + lift), i1 = World(inner[i + 1], heights[i + 1] + lift);
+            Vector3 i0 = World(inner[i], ih[i] + lift), i1 = World(inner[i + 1], ih[i + 1] + lift);
             Vector2 towardRoad = curb[i] - inner[i];
             bool clipped = false;
             if (clips != null)
@@ -784,7 +787,7 @@ public static class RoadDetailGeometry
                 AddQuad(top, c0, c1, i1, i0, Vector3.up, true);
                 // Cordolo verso la carreggiata, parete verso l'isolato.
                 AddWallQuad(result, key, curb[i], curb[i + 1], heights[i], heights[i + 1], lift, towardRoad);
-                AddWallQuad(result, key, inner[i], inner[i + 1], heights[i], heights[i + 1], lift, -towardRoad);
+                AddWallQuad(result, key, inner[i], inner[i + 1], ih[i], ih[i + 1], lift, -towardRoad);
                 continue;
             }
 
@@ -867,11 +870,16 @@ public static class RoadDetailGeometry
     private static void AddSidewalkBand(RoadDetailResult result, object key, RoadCrossSection section, CornerHeights y,
         List<Vector2> curb, List<Vector2> inner, Vector2 centre)
     {
-        // Coppie cordolo / bordo interno alla stessa quota, come nei marciapiedi dritti.
+        // Cordolo e bordo interno hanno ognuno le sue quote: l'arco interno (raggio minimo 1 m) può stare più
+        // avanti o più indietro lungo la strada di quello del cordolo, e con la quota del cordolo accanto il suo
+        // estremo non combacerebbe con il marciapiede dritto (gradino sui pendii).
         float[] t = Fractions(curb);
+        float[] tInner = Fractions(inner);
         var heights = new List<float>(curb.Count);
+        var innerHeights = new List<float>(inner.Count);
         for (int i = 0; i < curb.Count; i++) heights.Add(y.At(curb[i], t[i]));
-        AddStrip(result, key, section, curb, inner, heights);
+        for (int i = 0; i < inner.Count; i++) innerHeights.Add(y.At(inner[i], tInner[i]));
+        AddStrip(result, key, section, curb, inner, heights, null, innerHeights);
     }
 
     /// <summary>Posizione di ogni punto lungo la polilinea, da 0 (primo) a 1 (ultimo).</summary>

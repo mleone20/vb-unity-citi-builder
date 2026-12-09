@@ -58,7 +58,8 @@ public sealed class CityStreamingReferencesTests
     /// <summary><paramref name="from"/> punta ai renderer di <paramref name="to"/>.</summary>
     private static void Link(GameObject from, GameObject to)
     {
-        LODGroup group = from.GetComponent<LODGroup>() ?? from.AddComponent<LODGroup>();
+        // Niente "??": nell'Editor GetComponent restituisce un oggetto "finto null" che l'operatore non riconosce.
+        if (!from.TryGetComponent(out LODGroup group)) group = from.AddComponent<LODGroup>();
         group.SetLODs(new[] { new LOD(0.1f, to.GetComponentsInChildren<Renderer>()) });
     }
 

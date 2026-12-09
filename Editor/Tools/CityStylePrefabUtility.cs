@@ -19,6 +19,8 @@ public static class CityStylePrefabUtility
     private static readonly KeyValuePair<string, Regex>[] ItemWords =
     {
         new KeyValuePair<string, Regex>("Semafori", new Regex("semafor|trafficlight|trafficsignal|signal")),
+        new KeyValuePair<string, Regex>("Stop", new Regex("^stop|stopsign|cartellostop")),
+        new KeyValuePair<string, Regex>("Precedenza", new Regex("precedenz|yield|giveway|daredirittodiprecedenza")),
         new KeyValuePair<string, Regex>("Autobus", new Regex("autobus|bus(?!h)")),
         new KeyValuePair<string, Regex>("Lampioni", new Regex("lampion|lamp|streetlight|lightpole|lantern|luce|luci")),
         new KeyValuePair<string, Regex>("Alberi", new Regex("alber|(?<!s)tree|palm|pine|oak")),

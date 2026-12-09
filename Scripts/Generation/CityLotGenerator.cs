@@ -73,6 +73,29 @@ public static class CityLotGenerator
             return new List<CityLot>();
         }
 
+        // Zona con regole degli edifici nello stile (e senza profilo esplicito): particelle
+        // dimensionate sulla zona, edifici procedurali, kit o prefab secondo i pesi.
+        ZoneBuildingRule buildingRule = layoutProfile == null ? CityBuildingLotPlanner.ActiveRule(cityData, zoning) : null;
+        if (buildingRule != null)
+        {
+            var ruleContext = new BlockLayoutOperationContext
+            {
+                cityData = cityData,
+                block = block,
+                zoneType = zoning,
+                blockIndex = blockIndex,
+                seed = block.GetLayoutSeed(cityData.lotLayoutSeed),
+                buildableArea = block.buildableVertices,
+                lotSelectionPlugin = lotSelectionPlugin
+            };
+            CityBuildingLotPlanner.Apply(ruleContext, buildingRule);
+            block.generatedLayoutAreas.AddRange(ruleContext.reservedAreas);
+            CityTerrain.FilterLots(cityData, block, ruleContext.lots);
+            ApplyHeights(cityData, block, zoning, ruleContext.lots);
+            CityBuildingLotPlanner.FinishLots(buildingRule, ruleContext.lots);
+            return ruleContext.lots;
+        }
+
         if (layoutProfile != null)
         {
             var operationContext = new BlockLayoutOperationContext

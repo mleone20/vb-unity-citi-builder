@@ -41,6 +41,9 @@ public static class CityBuildingSpawner
         public int modularBuildings;
         public int modularPieces;
         public int modularMissingPieces;
+        public int proceduralBuildings;
+        public int proceduralVertices;
+        public int proceduralMissingMaterials;
 
         public string ToMultilineString()
         {
@@ -58,6 +61,10 @@ public static class CityBuildingSpawner
                 (modularBuildings > 0 || modularMissingPieces > 0
                     ? "\nEdifici modulari: " + modularBuildings + " (" + modularPieces + " moduli"
                       + (modularMissingPieces > 0 ? ", " + modularMissingPieces + " senza prefab" : "") + ")"
+                    : "") +
+                (proceduralBuildings > 0
+                    ? "\nEdifici procedurali: " + proceduralBuildings + " (" + proceduralVertices + " vertici"
+                      + (proceduralMissingMaterials > 0 ? ", " + proceduralMissingMaterials + " parti senza materiale" : "") + ")"
                     : "");
         }
     }
@@ -211,6 +218,8 @@ public static class CityBuildingSpawner
         var occupiedBuildingFootprints =
             new Dictionary<Vector2Int, List<Vector2[]>>();
         var modularSession = new ModularBuildingBuilder.Session();
+        var proceduralStats = new ProceduralBuildingBuilder.BuildStats();
+        CityBuildingRules buildingRules = CityBuildingLotPlanner.RulesFor(cityData);
 
         for (int i = 0; i < cityData.blocks.Count; i++)
         {
@@ -230,7 +239,8 @@ public static class CityBuildingSpawner
             if (block.zoning.IsOpenSpace) continue;
 
             List<GameObject> frontagePrefabs = CollectZonePrefabsWithMetadata(block.zoning);
-            if (frontagePrefabs.Count == 0 && !block.zoning.HasModularKits)
+            ZoneBuildingRule buildingRule = buildingRules != null ? buildingRules.RuleFor(block.zoning) : null;
+            if (frontagePrefabs.Count == 0 && !block.zoning.HasModularKits && buildingRule == null)
             {
                 report.blocksWithoutPrefabs++;
                 report.prefabMissingMetadata++;
@@ -248,6 +258,26 @@ public static class CityBuildingSpawner
                 if (!TryGetLotPose(lot, out Vector3 lotCenter, out Quaternion lotRotation, out float lotWidth, out float lotDepth))
                 {
                     report.lotsInvalidGeometry++;
+                    continue;
+                }
+
+                if (lot.IsProcedural)
+                {
+                    Vector2[] proceduralFootprint = ModularBuildingBuilder.Footprint(lot);
+                    if (OverlapsAnySpawnFootprint(proceduralFootprint, occupiedBuildingFootprints))
+                    {
+                        report.overlapsPrevented++;
+                        continue;
+                    }
+                    GameObject procedural = ProceduralBuildingBuilder.Build(lot, buildingRules, buildingRule, blockParent, proceduralStats);
+                    if (procedural == null)
+                    {
+                        report.lotsInvalidGeometry++;
+                        continue;
+                    }
+                    RegisterSpawnFootprint(proceduralFootprint, occupiedBuildingFootprints);
+                    CityGeneratedUndo.RegisterCreated(procedural, "Spawn Procedural Building");
+                    report.spawnedBuildings++;
                     continue;
                 }
 
@@ -367,6 +397,9 @@ public static class CityBuildingSpawner
         report.modularBuildings = modularSession.stats.buildings;
         report.modularPieces = modularSession.stats.pieces;
         report.modularMissingPieces = modularSession.stats.missingPieces;
+        report.proceduralBuildings = proceduralStats.buildings;
+        report.proceduralVertices = proceduralStats.vertices;
+        report.proceduralMissingMaterials = proceduralStats.missingMaterials;
         Debug.Log("[CityBuildingSpawner] Spawn completato.\n" + report.ToMultilineString());
         return report;
     }

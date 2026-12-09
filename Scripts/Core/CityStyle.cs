@@ -185,6 +185,11 @@ public class CityStyle : CityPalette
     public OpenSpaceSet openSpace;
     public TrafficSet traffic;
 
+    [Header("Edifici")]
+    [Tooltip("Regole degli edifici per zona: geometria procedurale, kit modulari e prefab interi. " +
+             "Vuoto = generazione storica dei lotti.")]
+    public CityBuildingRules buildingRules;
+
     /// <summary>Tipo di strada per un ruolo: quello assegnato, altrimenti il primo tipo con quel livello.</summary>
     public RoadProfile RoadFor(RoadHierarchyLevel level)
     {

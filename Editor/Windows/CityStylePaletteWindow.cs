@@ -64,6 +64,8 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
         /// <summary>Contenuto al posto della griglia di prefab (categoria Strade).</summary>
         public Action drawBody;
         public string countUnit = "prefab";
+        /// <summary>Testo al posto del conteggio (gruppi senza prefab, per es. i tipi d'incrocio).</summary>
+        public Func<string> countLabel;
     }
 
     private sealed class TileDrag
@@ -268,7 +270,7 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
                     x += 14f;
                 }
                 GUI.Label(new Rect(x, item.y + 2f, item.xMax - x - 30f, 16f), slot.title, slot.enabled ? EditorStyles.label : DisabledLabel);
-                GUI.Label(new Rect(item.xMax - 34f, item.y + 3f, 30f, 16f), Count(slot).ToString(), RightMini);
+                if (slot.countLabel == null) GUI.Label(new Rect(item.xMax - 34f, item.y + 3f, 30f, 16f), Count(slot).ToString(), RightMini);
                 if (current.type == EventType.MouseDown && item.Contains(current.mousePosition))
                 {
                     selectedKey = slot.key;
@@ -338,7 +340,8 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
         GUILayout.Label(slot.title, slot.enabled ? EditorStyles.boldLabel : DisabledBold);
         int count = Count(slot);
         string unit = slot.countUnit == "materiali" && count == 1 ? "materiale" : slot.countUnit;
-        GUILayout.Label(count + " " + unit + (slot.enabled ? string.Empty : "  (disattivato)"), EditorStyles.miniLabel);
+        string countText = slot.countLabel != null ? slot.countLabel() : count + " " + unit;
+        GUILayout.Label(countText + (slot.enabled ? string.Empty : "  (disattivato)"), EditorStyles.miniLabel);
         GUILayout.FlexibleSpace();
         bool open = single || settingsOpen.Contains(slot.key);
         if (!single && slot.drawSettings != null)
@@ -756,8 +759,16 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
             if (zone != null && !zone.IsOpenSpace) list.Add(ZoneSlot(zone));
 
         if (style.streetFurniture != null)
+        {
+            list.Add(JunctionSlot(style.streetFurniture));
             foreach (StreetFurnitureRule rule in style.streetFurniture.rules)
-                if (rule != null) list.Add(FurnitureSlot(style.streetFurniture, rule));
+            {
+                if (rule == null) continue;
+                Slot slot = FurnitureSlot(style.streetFurniture, rule);
+                slot.section = "Oggetti";
+                list.Add(slot);
+            }
+        }
 
         if (style.openSpace != null)
         {
@@ -1012,6 +1023,27 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
                     ? mask
                     : EditorGUILayout.MaskField(new GUIContent("Solo nelle zone",
                         "Vuoto (Nothing) = ovunque. Altrimenti solo davanti agli isolati delle zone scelte."), mask, zoneNames);
+                int junctionMask = (int)rule.atJunctions;
+                if (placement != (int)StreetFurniturePlacement.AlongSidewalk)
+                    junctionMask = EditorGUILayout.MaskField(new GUIContent("Agli incroci",
+                        "Tipi d'incrocio in cui compare (vedi Arredo → Incroci). Vuoto (Nothing) = tutti. Sui rami, con un filtro, " +
+                        "solo sui rami che si fermano: lo stop sulla strada secondaria, il semaforo su tutti."),
+                        junctionMask, ControlLabels);
+
+                // Variazione: si vede qui, non solo nelle impostazioni avanzate.
+                Vector2 scale = rule.scaleRange;
+                float minScale = scale.x, maxScale = scale.y;
+                EditorGUILayout.BeginHorizontal();
+                EditorGUILayout.MinMaxSlider(new GUIContent("Scala", "Ogni oggetto ha una scala a caso tra i due valori"),
+                    ref minScale, ref maxScale, 0.5f, 1.6f);
+                GUILayout.Label(minScale.ToString("0.00") + "–" + maxScale.ToString("0.00"), EditorStyles.miniLabel, GUILayout.Width(64));
+                EditorGUILayout.EndHorizontal();
+                float randomYaw = EditorGUILayout.Slider(new GUIContent("Rotazione a caso (°)",
+                    "Rotazione casuale attorno all'asse verticale, ± questo angolo"), rule.randomYaw, 0f, 180f);
+                float jitter = rule.spacingJitter;
+                if (placement == (int)StreetFurniturePlacement.AlongSidewalk)
+                    jitter = EditorGUILayout.Slider(new GUIContent("Passo irregolare",
+                        "Variazione casuale della distanza tra due oggetti (0 = in fila perfetta, 0,5 = ±50%)"), rule.spacingJitter, 0f, 0.5f);
                 if (EditorGUI.EndChangeCheck())
                 {
                     Undo.RecordObject(set, "Arredo");
@@ -1022,6 +1054,10 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
                     rule.spacing = spacing;
                     rule.probability = probability;
                     rule.streetShare = streetShare;
+                    rule.atJunctions = (JunctionControlMask)(junctionMask & 31);
+                    rule.scaleRange = new Vector2(minScale, maxScale);
+                    rule.randomYaw = randomYaw;
+                    rule.spacingJitter = jitter;
                     if (newMask != mask)
                     {
                         if (rule.onlyZones == null) rule.onlyZones = new List<ZoneType>();
@@ -1031,6 +1067,12 @@ public sealed partial class CityStylePaletteWindow : EditorWindow
                     }
                     EditorUtility.SetDirty(set);
                 }
+                int models = 0;
+                foreach (GameObject prefab in rule.prefabs) if (prefab != null) models++;
+                if (models == 1)
+                    EditorGUILayout.LabelField("Un solo modello: trascina qui altre varianti, vengono alternate a caso. Per oggetti diversi " +
+                                               "in zone diverse, duplica la regola e scegli 'Solo nelle zone'.", EditorStyles.wordWrappedMiniLabel);
+                DrawDuplicateRule(set, rule);
                 MoreSettings(set, "Posizione laterale, orientamento, strade su cui vale…");
             },
             remove = () =>

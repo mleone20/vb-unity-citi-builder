@@ -83,7 +83,14 @@ public static class StreetFurniturePlanner
     /// <see cref="StreetFurnitureRule.onlyZones"/>. Senza, le regole con filtro di zona non piazzano nulla.
     /// </summary>
     public static StreetFurniturePlan Plan(RoadDetailResult details, IReadOnlyList<StreetFurnitureRule> rules, int seed,
-        System.Func<Vector3, ZoneType> zoneAt)
+        System.Func<Vector3, ZoneType> zoneAt) => Plan(details, rules, seed, zoneAt, null);
+
+    /// <summary>
+    /// Come sopra; <paramref name="junctions"/> dà il tipo di ogni incrocio per il filtro
+    /// <see cref="StreetFurnitureRule.atJunctions"/>. Senza, il filtro è ignorato (le regole valgono ovunque).
+    /// </summary>
+    public static StreetFurniturePlan Plan(RoadDetailResult details, IReadOnlyList<StreetFurnitureRule> rules, int seed,
+        System.Func<Vector3, ZoneType> zoneAt, JunctionControlMap junctions)
     {
         var plan = new StreetFurniturePlan();
         if (details == null || rules == null) return plan;
@@ -105,10 +112,10 @@ public static class StreetFurniturePlanner
             switch (rule.placement)
             {
                 case StreetFurniturePlacement.JunctionApproach:
-                    PlanApproaches(plan, occupancy, details, rule, index, seed);
+                    PlanApproaches(plan, occupancy, details, rule, index, seed, junctions);
                     break;
                 case StreetFurniturePlacement.BlockCorner:
-                    PlanCorners(plan, occupancy, details, rule, index, seed, zoneAt);
+                    PlanCorners(plan, occupancy, details, rule, index, seed, zoneAt, junctions);
                     break;
                 default:
                     PlanSidewalks(plan, occupancy, details, rule, index, seed, zoneAt);
@@ -181,12 +188,13 @@ public static class StreetFurniturePlanner
     // ── Angoli ───────────────────────────────────────────────────────────────
 
     private static void PlanCorners(StreetFurniturePlan plan, Occupancy occupancy, RoadDetailResult details,
-        StreetFurnitureRule rule, int ruleIndex, int seed, System.Func<Vector3, ZoneType> zoneAt)
+        StreetFurnitureRule rule, int ruleIndex, int seed, System.Func<Vector3, ZoneType> zoneAt, JunctionControlMap junctions)
     {
         for (int i = 0; i < details.corners.Count; i++)
         {
             RoadCornerInfo corner = details.corners[i];
             if (corner.nodeDegree < rule.minNodeDegree) continue;
+            if (!ControlAllowed(rule, junctions, corner.nodeId, out _)) continue;
             if (!Matches(rule, corner.key, corner.level, corner.sidewalkWidth)) continue;
             if (HasZoneFilter(rule) &&
                 !ZoneAllowed(rule, zoneAt, corner.curbPoint + corner.towardBlock * (corner.sidewalkWidth + 3f))) continue;
@@ -204,12 +212,16 @@ public static class StreetFurniturePlanner
     // ── Rami d'incrocio ──────────────────────────────────────────────────────
 
     private static void PlanApproaches(StreetFurniturePlan plan, Occupancy occupancy, RoadDetailResult details,
-        StreetFurnitureRule rule, int ruleIndex, int seed)
+        StreetFurnitureRule rule, int ruleIndex, int seed, JunctionControlMap junctions)
     {
         for (int i = 0; i < details.approaches.Count; i++)
         {
             RoadJunctionApproach approach = details.approaches[i];
             if (approach.nodeDegree < rule.minNodeDegree) continue;
+            if (!ControlAllowed(rule, junctions, approach.nodeId, out JunctionControl control)) continue;
+            // Con un filtro sul tipo, cartelli e semafori vanno solo sui rami che si fermano (lo stop sulla secondaria).
+            if (junctions != null && rule.atJunctions != JunctionControlMask.None && control != JunctionControl.Free &&
+                !junctions.ArmStops(approach.nodeId, approach.segmentId)) continue;
             if (!Matches(rule, approach.key, approach.level, approach.sidewalkWidth)) continue;
 
             for (int sideIndex = 0; sideIndex < 2; sideIndex++)
@@ -237,6 +249,15 @@ public static class StreetFurniturePlanner
     }
 
     // ── Comuni ───────────────────────────────────────────────────────────────
+
+    /// <summary>Filtro sul tipo d'incrocio: vale senza filtro o senza mappa; altrimenti il nodo deve essere di un tipo scelto.</summary>
+    private static bool ControlAllowed(StreetFurnitureRule rule, JunctionControlMap junctions, int nodeId, out JunctionControl control)
+    {
+        control = JunctionControl.Signal;
+        if (rule.atJunctions == JunctionControlMask.None || junctions == null) return true;
+        if (!junctions.TryGetControl(nodeId, out control)) control = JunctionControl.Free;
+        return (rule.atJunctions & JunctionControlTable.MaskOf(control)) != 0;
+    }
 
     private static bool HasZoneFilter(StreetFurnitureRule rule)
     {

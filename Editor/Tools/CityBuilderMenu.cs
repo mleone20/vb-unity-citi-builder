@@ -712,12 +712,17 @@ public static class CityBuilderMenu
 
         set = ScriptableObject.CreateInstance<StreetFurnitureSet>();
         set.seed = 1;
+        set.junctions = JunctionControlTable.AmericanDefaults();
         set.rules.Add(new StreetFurnitureRule
         {
             name = "Semafori", prefabs = { trafficSignal }, placement = StreetFurniturePlacement.JunctionApproach,
             roadLevels = RoadLevelMask.LocalStreet | RoadLevelMask.MainRoad, minNodeDegree = 3, minSidewalkWidth = 1.5f,
-            lateralOffset = 0.6f, alongOffset = 0.3f, facing = StreetFurnitureFacing.TowardIncomingTraffic, clearanceRadius = 0.7f
+            lateralOffset = 0.6f, alongOffset = 0.3f, facing = StreetFurnitureFacing.TowardIncomingTraffic, clearanceRadius = 0.7f,
+            atJunctions = JunctionControlMask.Signal
         });
+        CreateExampleJunctionSigns(out GameObject stopSign, out GameObject yieldSign);
+        set.rules.Add(ExampleSignRule("Stop", stopSign, JunctionControlMask.Stop | JunctionControlMask.AllWayStop));
+        set.rules.Add(ExampleSignRule("Precedenza", yieldSign, JunctionControlMask.Yield));
         set.rules.Add(new StreetFurnitureRule
         {
             name = "Idranti", prefabs = { fireHydrant }, placement = StreetFurniturePlacement.BlockCorner,
@@ -753,6 +758,55 @@ public static class CityBuilderMenu
         AssetDatabase.CreateAsset(set, setPath);
         AssetDatabase.SaveAssets();
         return set;
+    }
+
+    /// <summary>Regola di un cartello sul ramo d'incrocio che si ferma (stop, precedenza).</summary>
+    public static StreetFurnitureRule ExampleSignRule(string name, GameObject prefab, JunctionControlMask at)
+    {
+        return new StreetFurnitureRule
+        {
+            name = name, prefabs = { prefab }, placement = StreetFurniturePlacement.JunctionApproach,
+            roadLevels = RoadLevelMask.Alley | RoadLevelMask.LocalStreet | RoadLevelMask.MainRoad, minNodeDegree = 3,
+            minSidewalkWidth = 1f, lateralOffset = 0.5f, alongOffset = 0.5f,
+            facing = StreetFurnitureFacing.TowardIncomingTraffic, clearanceRadius = 0.4f, atJunctions = at
+        };
+    }
+
+    /// <summary>Crea (se mancano) i cartelli segnaposto di stop e di precedenza (pivot al suolo, faccia verso +Z).</summary>
+    public static void CreateExampleJunctionSigns(out GameObject stop, out GameObject yield)
+    {
+        string folder = CityBuilderAssetPaths.DataFolder + "/StreetFurniture";
+        string prefabs = folder + "/Prefabs";
+        string materials = folder + "/Materials";
+        CityBuilderAssetPaths.EnsureFolder(folder);
+        CityBuilderAssetPaths.EnsureFolder(prefabs);
+        CityBuilderAssetPaths.EnsureFolder(materials);
+        Material metal = CreateOrLoadMaterial(materials, "Metal", new Color(0.18f, 0.2f, 0.22f));
+        Material red = CreateOrLoadMaterial(materials, "SignRed", new Color(0.75f, 0.08f, 0.08f));
+        Material white = CreateOrLoadMaterial(materials, "SignWhite", new Color(0.92f, 0.92f, 0.9f));
+        AssetDatabase.SaveAssets();
+
+        stop = CreatePropPrefab(prefabs, "StopSign", root =>
+        {
+            AddPart(root, PrimitiveType.Cylinder, metal, new Vector3(0f, 1.1f, 0f), new Vector3(0.07f, 1.1f, 0.07f));
+            GameObject plate = AddRotatedPart(root, PrimitiveType.Cylinder, red, new Vector3(0f, 2.35f, 0.05f),
+                new Vector3(0.75f, 0.02f, 0.75f), Quaternion.Euler(90f, 0f, 0f));
+            plate.name = "Plate";
+        });
+        yield = CreatePropPrefab(prefabs, "YieldSign", root =>
+        {
+            AddPart(root, PrimitiveType.Cylinder, metal, new Vector3(0f, 1.1f, 0f), new Vector3(0.07f, 1.1f, 0.07f));
+            AddRotatedPart(root, PrimitiveType.Cube, red, new Vector3(0f, 2.3f, 0.05f), new Vector3(0.6f, 0.6f, 0.03f), Quaternion.Euler(0f, 0f, 45f));
+            AddRotatedPart(root, PrimitiveType.Cube, white, new Vector3(0f, 2.3f, 0.07f), new Vector3(0.45f, 0.45f, 0.03f), Quaternion.Euler(0f, 0f, 45f));
+        });
+    }
+
+    private static GameObject AddRotatedPart(GameObject root, PrimitiveType type, Material material, Vector3 position, Vector3 scale, Quaternion rotation)
+    {
+        AddPart(root, type, material, position, scale);
+        Transform part = root.transform.GetChild(root.transform.childCount - 1);
+        part.localRotation = rotation;
+        return part.gameObject;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
